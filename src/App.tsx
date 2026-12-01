@@ -200,7 +200,10 @@ export default function App() {
   // Initial Data Fetch
   useEffect(() => {
     if (!authReady) return;
-    fetchCurrentUser().then(setUser).catch(() => {
+    fetchCurrentUser().then(currentUser => {
+      setUser(currentUser);
+      setCurrentTab("dashboard");
+    }).catch(() => {
       localStorage.removeItem("nexus_token");
       localStorage.removeItem("nexus_refresh_token");
       setAuthReady(false);
