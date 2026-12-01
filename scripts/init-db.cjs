@@ -66,7 +66,7 @@ async function run() {
   const seedFile = path.join(rootDir, 'database', 'seed.sql');
 
   const schemaSql = fs.readFileSync(schemaFile, 'utf8');
-  const seedSql = fs.readFileSync(seedFile, 'utf8');
+  const seedSql = fs.existsSync(seedFile) ? fs.readFileSync(seedFile, 'utf8') : '';
 
   const schemaStatements = splitSqlStatements(schemaSql);
   const seedStatements = splitSqlStatements(seedSql);
@@ -81,7 +81,7 @@ async function run() {
     }
   }
 
-  console.log(`Seed statements: ${seedStatements.length}`);
+  console.log(`Seed statements: ${seedStatements.length}${fs.existsSync(seedFile) ? '' : ' (optional seed file not present; skipping)'}`);
   for (const stmt of seedStatements) {
     try {
       await pool.query(stmt);

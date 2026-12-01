@@ -11,3 +11,4 @@ uploads/*
 storage/
 database/seed.sql
 .qdrant-initialized
+.vercel

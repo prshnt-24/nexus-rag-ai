@@ -46,6 +46,7 @@ GEMINI_EMBEDDING_DIMENSIONS="768"
 
 # 2. Application URL
 APP_URL="http://localhost:3000"
+VITE_API_BASE_URL="/api"
 
 # 3. JWT Secret for Authentication
 JWT_SECRET="<unique random secret of at least 32 characters>"
@@ -91,7 +92,7 @@ Production containers do not seed demo accounts. Keep `.env` private and use uni
 >   ```sql
 >   CREATE DATABASE nexus_rag_ai;
 >   ```
->   And import `database/schema.sql` and `database/seed.sql`.
+>   And import `database/schema.sql`. The repository does not include local seed data; create an account through Sign Up.
 > - For **Qdrant**, you can download the standalone binary or use a free cloud cluster at [cloud.qdrant.io](https://cloud.qdrant.io) and paste the cluster URL & API key in `.env`.
 
 ---
@@ -160,12 +161,22 @@ You have several easy, free-tier friendly options to host this application:
 
 ---
 
+### Option D: Deploy the frontend on Vercel
+
+1. Import `prshnt-24/nexus-rag-ai` into Vercel.
+2. Keep the Root Directory as `./`; the included `vercel.json` builds only the Vite frontend.
+3. Set `VITE_API_BASE_URL` to the public backend API URL ending in `/api` (for example, `https://api.example.com/api`), then deploy.
+4. Configure the backend's `FRONTEND_URL` to the Vercel domain.
+
+Vercel hosts only the static frontend. The Express API, MySQL, and Qdrant must be deployed separately. Without `VITE_API_BASE_URL`, API requests use `/api` on the Vercel domain and will not reach the local backend. Never set this variable to `localhost` for a public deployment.
+
+---
+
 ## 📁 Project Architecture
 
 ```
-├── database/               # MySQL schema and initial seed data
+├── database/               # MySQL schema
 │   ├── schema.sql          # Core tables: users, documents, chunks, conversations, citations
-│   └── seed.sql            # Default curriculum & user records
 ├── server/                 # Express backend
 │   ├── config/             # DB & Qdrant vector client connectors
 │   ├── controllers/        # Auth, Documents, Chat RAG, Study, Research, Analytics
@@ -189,6 +200,7 @@ You have several easy, free-tier friendly options to host this application:
 |---|---|
 | `npm run dev` | Starts backend + Vite frontend in development mode on port 3000 |
 | `npm run build` | Builds production frontend to `/dist` and bundles server to `/dist/server.cjs` |
+| `npm run build:frontend` | Builds only the static Vite frontend for Vercel |
 | `npm run start` | Runs the compiled production server (`node dist/server.cjs`) |
 | `npm run lint` | Runs TypeScript type checking |
 

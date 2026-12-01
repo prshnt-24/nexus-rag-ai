@@ -19,7 +19,8 @@ import {
   AutomationTask
 } from "../types.ts";
 
-const BASE_URL = "/api";
+const configuredApiBase = import.meta.env?.VITE_API_BASE_URL?.trim();
+const BASE_URL = configuredApiBase ? configuredApiBase.replace(/\/+$/, "") : "/api";
 
 export async function ensureAuthToken(): Promise<string> {
   return localStorage.getItem("nexus_token") || "";
