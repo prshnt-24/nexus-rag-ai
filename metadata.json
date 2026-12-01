@@ -1,0 +1,6 @@
+{
+  "name": "NEXUS RAG AI",
+  "description": "Your Knowledge. Supercharged. Enterprise-grade AI-powered Retrieval-Augmented Generation (RAG) platform with document processing, semantic search, interactive knowledge graph, AI chat, study assistant, and deep research.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

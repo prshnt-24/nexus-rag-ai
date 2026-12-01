@@ -1,0 +1,10 @@
+node_modules
+dist
+.git
+.env
+uploads/*
+!uploads/.gitkeep
+storage
+database/seed.sql
+*.log
+.DS_Store
