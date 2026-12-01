@@ -54,6 +54,19 @@ import {
   logoutUser
 } from "./services/api.ts";
 
+const publicDashboardStats: DashboardStats = {
+  totalDocuments: 0,
+  totalChunks: 0,
+  totalQueries: 0,
+  groundedAnswersRate: 0,
+  storageUsedGB: 0,
+  storageLimitGB: 0,
+  searchAccuracy: 0,
+  responseQuality: 0,
+  avgResponseTime: 0,
+  systemUptime: 0
+};
+
 export default function App() {
   const [currentTab, setCurrentTab] = useState<string>("home");
   const [showStartupIntro, setShowStartupIntro] = useState(true);
@@ -270,12 +283,19 @@ export default function App() {
         : await registerUser(authName, authEmail, authPassword);
       if (!data.token) throw new Error(data.error || "Authentication failed.");
       setAuthReady(true);
+      setCurrentTab("dashboard");
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Authentication failed.");
     }
   };
 
-  if (!authReady) {
+  const openAuth = (mode: "login" | "register") => {
+    setAuthMode(mode);
+    setAuthError("");
+    setCurrentTab("sign_in");
+  };
+
+  if (!authReady && currentTab === "sign_in") {
     return (
       <div className="nexus-auth-screen min-h-screen bg-[#02040a] text-slate-100 flex items-center justify-center px-4">
         <form onSubmit={handleAuthSubmit} className="nexus-auth-card w-full max-w-sm rounded-2xl border border-indigo-900/50 bg-[#060a1c] p-6 shadow-2xl space-y-4">
@@ -318,7 +338,42 @@ export default function App() {
           <button type="button" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")} className="w-full text-xs text-purple-300">
             {authMode === "login" ? "New here? Create an account" : "Already registered? Sign in"}
           </button>
+          <button type="button" onClick={() => setCurrentTab("home")} className="w-full text-xs text-slate-400 hover:text-white">
+            Back to home
+          </button>
         </form>
+      </div>
+    );
+  }
+
+  if (!authReady) {
+    return (
+      <div className="min-h-screen bg-[#02040a] text-slate-100">
+        <header className="relative z-20 mx-auto flex w-full max-w-7xl items-center justify-between px-4 py-5 md:px-8">
+          <button type="button" onClick={() => setCurrentTab("home")} className="text-sm font-bold tracking-widest text-white">
+            NEXUS <span className="text-cyan-300">RAG AI</span>
+          </button>
+          <div className="flex items-center gap-2">
+            <button type="button" onClick={() => openAuth("login")} className="rounded-full px-4 py-2 text-xs text-slate-300 hover:text-white">
+              Sign in
+            </button>
+            <button type="button" onClick={() => openAuth("register")} className="rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500">
+              Get started
+            </button>
+          </div>
+        </header>
+        <main>
+          {currentTab === "overview"
+            ? <OverviewView stats={publicDashboardStats} onSelectTab={() => openAuth("login")} />
+            : <HomeView onSelectTab={tab => {
+                if (tab === "overview") setCurrentTab("overview");
+                else openAuth("login");
+              }} />}
+        </main>
+        <footer className="px-4 py-6 text-center text-xs text-slate-500">
+          Answers you can check.
+        </footer>
+        {showStartupIntro && <StartupIntro onComplete={completeStartupIntro} />}
       </div>
     );
   }
