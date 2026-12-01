@@ -32,7 +32,20 @@ function getAiClient(): GoogleGenAI {
     throw new GeminiServiceError("generation");
   }
   if (!aiClient) {
-    aiClient = new GoogleGenAI({ apiKey });
+    aiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        timeout: 10000,
+        retryOptions: {
+          attempts: 3,
+          initialDelay: 0.25,
+          maxDelay: 2,
+          expBase: 2,
+          jitter: 0.25,
+          httpStatusCodes: [408, 429, 500, 502, 503, 504],
+        },
+      },
+    });
   }
   return aiClient;
 }
@@ -117,7 +130,7 @@ export async function getEmbeddings(texts: string[]): Promise<number[][]> {
           contents: batch.map(item => item.content),
           config: { outputDimensionality: resolveEmbeddingDimensions() },
         }),
-        10000,
+        35000,
         "Gemini embedding",
       );
       if (!Array.isArray(response.embeddings) || response.embeddings.length !== batch.length) {
@@ -167,15 +180,8 @@ export async function generateText(
   model = resolveTextModel(),
 ): Promise<string> {
   let lastError = "";
-  const deadline = Date.now() + 15000;
-  const models = Array.from(new Set([
-    model,
-    "gemini-flash-latest",
-    "gemini-3.7-flash",
-    "gemini-3.5-flash",
-    ...ENV.GEMINI_FALLBACK_MODELS
-  ])).slice(0, 4);
-  let transientFailures = 0;
+  const models = Array.from(new Set([model, ...ENV.GEMINI_FALLBACK_MODELS])).slice(0, 4);
+  const deadline = Date.now() + 45000;
 
   for (const targetModel of models) {
     const remainingTime = deadline - Date.now();
@@ -191,7 +197,7 @@ export async function generateText(
           contents: prompt,
           config: systemInstruction ? { systemInstruction } : undefined,
         }),
-        Math.min(10000, remainingTime),
+        Math.min(35000, remainingTime),
         "Gemini text generation",
       );
 
@@ -200,11 +206,12 @@ export async function generateText(
       lastError = summarizeProviderError(new Error("Gemini returned an empty response."), targetModel);
     } catch (error: any) {
       lastError = summarizeProviderError(error, targetModel);
-      const status = Number(error?.status);
-      const isTransient = !Number.isFinite(status) || status === 429 || status >= 500;
+      const status = Number(error?.status ?? error?.response?.status);
+      const errorCode = String(error?.code ?? error?.cause?.code ?? "");
+      const isTransient = [408, 425, 429].includes(status) || status >= 500 ||
+        !Number.isFinite(status) || ["ECONNRESET", "ETIMEDOUT", "ENOTFOUND", "EAI_AGAIN"].includes(errorCode);
       if (isTransient) {
-        transientFailures++;
-        if (transientFailures >= 2) break;
+        break;
       } else if (status !== 404) {
         break;
       }

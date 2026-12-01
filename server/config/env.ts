@@ -28,12 +28,19 @@ export const ENV = {
     PASSWORD: process.env.MYSQL_PASSWORD || "",
     DATABASE: process.env.MYSQL_DATABASE || "nexus_rag_ai",
     CONNECTION_LIMIT: Number(process.env.MYSQL_CONNECTION_LIMIT || 10),
+    CONNECT_TIMEOUT_MS: Number(process.env.MYSQL_CONNECT_TIMEOUT_MS || 5000),
+    SSL: process.env.MYSQL_SSL === "true",
+    SSL_REJECT_UNAUTHORIZED: process.env.MYSQL_SSL_REJECT_UNAUTHORIZED !== "false",
+    SSL_CA: process.env.MYSQL_SSL_CA || "",
   },
 
   QDRANT: {
+    ENABLED: process.env.QDRANT_ENABLED?.toLowerCase() === "true" ||
+      (process.env.QDRANT_ENABLED?.toLowerCase() !== "false" && Boolean(process.env.QDRANT_URL)),
     URL: process.env.QDRANT_URL || "http://localhost:6333",
     API_KEY: process.env.QDRANT_API_KEY || "",
     COLLECTION: process.env.QDRANT_COLLECTION || "nexus_documents",
+    REQUEST_TIMEOUT_MS: Number(process.env.QDRANT_TIMEOUT_MS || 5000),
   },
 
   GITHUB: {

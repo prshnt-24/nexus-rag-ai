@@ -1,5 +1,6 @@
 import { QdrantClient } from "@qdrant/js-client-rest";
 import { ENV } from "./env.ts";
+import { log } from "../utils/logger.ts";
 import crypto from "crypto";
 import path from "path";
 import fs from "fs";
@@ -29,6 +30,10 @@ export interface SearchResult {
 let qdrantClient: QdrantClient | null = null;
 let isQdrantReady = false;
 
+export function isQdrantEnabled(): boolean {
+  return ENV.QDRANT.ENABLED;
+}
+
 function qdrantAddressForLogs(): string {
   try {
     return new URL(ENV.QDRANT.URL).origin;
@@ -56,6 +61,7 @@ export function getQdrantClient(): QdrantClient {
     qdrantClient = new QdrantClient({
       url: ENV.QDRANT.URL,
       apiKey: ENV.QDRANT.API_KEY || undefined,
+      timeout: ENV.QDRANT.REQUEST_TIMEOUT_MS,
       checkCompatibility: false
     });
   }
@@ -142,12 +148,29 @@ function configuredVectorSizes(vectors: unknown): number[] {
 
 /** Initialize the configured Qdrant collection without changing existing data. */
 export async function initQdrant(): Promise<boolean> {
+  if (!isQdrantEnabled()) {
+    isQdrantReady = false;
+    return false;
+  }
+
   try {
+    const address = new URL(ENV.QDRANT.URL);
+    const isLocal = ["localhost", "127.0.0.1", "::1"].includes(address.hostname);
+    if (ENV.NODE_ENV === "production" && (isLocal || address.protocol !== "https:")) {
+      throw new Error("Production QDRANT_URL must use an external HTTPS endpoint.");
+    }
+    if (ENV.NODE_ENV === "production" && !ENV.QDRANT.API_KEY.trim()) {
+      throw new Error("QDRANT_API_KEY must be configured in production.");
+    }
+    if (!Number.isInteger(ENV.QDRANT.REQUEST_TIMEOUT_MS) || ENV.QDRANT.REQUEST_TIMEOUT_MS < 1000) {
+      throw new Error("QDRANT_TIMEOUT_MS must be at least 1000.");
+    }
+
     if (!(await pingQdrant())) {
-      await startLocalQdrantIfInstalled();
+      if (ENV.NODE_ENV !== "production") await startLocalQdrantIfInstalled();
     }
     if (!(await pingQdrant())) {
-      console.warn(`[Qdrant] Unable to reach Qdrant at ${qdrantAddressForLogs()}.`);
+      log("error", "qdrant.connection_failed", { endpoint: qdrantAddressForLogs() });
       isQdrantReady = false;
       return false;
     }
@@ -160,7 +183,7 @@ export async function initQdrant(): Promise<boolean> {
     const vectorSize = ENV.GEMINI_EMBEDDING_DIMENSIONS;
 
     if (!exists) {
-      console.log(`[Qdrant] Initializing collection '${collectionName}' with ${vectorSize}-dim Cosine distance...`);
+      log("info", "qdrant.collection.create_started", { collection: collectionName, dimensions: vectorSize });
       await client.createCollection(collectionName, {
         vectors: {
           size: vectorSize,
@@ -172,17 +195,39 @@ export async function initQdrant(): Promise<boolean> {
       const info = await client.getCollection(collectionName);
       const sizes = configuredVectorSizes(info.config.params.vectors);
       if (sizes.length === 0 || sizes.some(size => size !== vectorSize)) {
-        console.error(`[Qdrant] Collection '${collectionName}' uses vector dimensions ${sizes.join(", ") || "unknown"}; configured Gemini embeddings use ${vectorSize}. Collection was left unchanged.`);
+      log("error", "qdrant.collection.dimension_mismatch", { collection: collectionName, actualDimensions: sizes, expectedDimensions: vectorSize });
         isQdrantReady = false;
         return false;
       }
-      console.log(`[Qdrant] Collection '${collectionName}' verified and operational.`);
+      log("info", "qdrant.collection.verified", { collection: collectionName, dimensions: vectorSize });
     }
 
     isQdrantReady = true;
     return true;
   } catch (err: any) {
-    console.error("[Qdrant] Initialization error:", err);
+    log("error", "qdrant.initialization_failed", { endpoint: qdrantAddressForLogs(), error: err });
+    isQdrantReady = false;
+    return false;
+  }
+}
+
+export async function checkQdrantConnection(): Promise<boolean> {
+  if (!isQdrantEnabled()) {
+    isQdrantReady = false;
+    return false;
+  }
+
+  if (!(await pingQdrant())) {
+    isQdrantReady = false;
+    return false;
+  }
+  try {
+    const info = await getQdrantClient().getCollection(ENV.QDRANT.COLLECTION);
+    const sizes = configuredVectorSizes(info.config.params.vectors);
+    const ready = sizes.length > 0 && sizes.every(size => size === ENV.GEMINI_EMBEDDING_DIMENSIONS);
+    isQdrantReady = ready;
+    return ready;
+  } catch {
     isQdrantReady = false;
     return false;
   }
@@ -192,7 +237,7 @@ export async function initQdrant(): Promise<boolean> {
  * Upsert vector points directly into Qdrant vector database
  */
 export async function upsertVectors(points: VectorPoint[]): Promise<void> {
-  if (points.length === 0) return;
+  if (!isQdrantEnabled() || points.length === 0) return;
 
   const expectedSize = ENV.GEMINI_EMBEDDING_DIMENSIONS;
   const invalidPoint = points.find(point => point.vector.length !== expectedSize || !point.vector.every(Number.isFinite));
@@ -246,6 +291,7 @@ export async function searchVectors(
   allowedDocumentIds?: string[]
 ): Promise<SearchResult[]> {
   try {
+    if (!isQdrantEnabled()) return [];
     if (allowedDocumentIds && allowedDocumentIds.length === 0) return [];
     if (!isQdrantReady && !(await initQdrant())) return [];
     const client = getQdrantClient();
@@ -293,6 +339,8 @@ export async function searchVectors(
  * Delete vectors matching a documentId from Qdrant
  */
 export async function deleteVectorsByDocumentId(documentId: string): Promise<void> {
+  if (!isQdrantEnabled()) return;
+
   try {
     const client = getQdrantClient();
     const collectionName = ENV.QDRANT.COLLECTION;
@@ -324,6 +372,16 @@ export async function getQdrantStatus(): Promise<{
   vectorsCount: number;
   status: string;
 }> {
+  if (!isQdrantEnabled()) {
+    return {
+      isReady: false,
+      collection: ENV.QDRANT.COLLECTION,
+      pointsCount: 0,
+      vectorsCount: 0,
+      status: "disabled"
+    };
+  }
+
   try {
     const client = getQdrantClient();
     const collectionName = ENV.QDRANT.COLLECTION;

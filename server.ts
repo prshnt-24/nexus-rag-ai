@@ -3,8 +3,8 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 
 import { ENV } from "./server/config/env.ts";
-import { initDatabase } from "./server/config/db.ts";
-import { initQdrant } from "./server/config/qdrant.ts";
+import { checkDatabaseConnection, closeDatabase, initDatabase } from "./server/config/db.ts";
+import { checkQdrantConnection, initQdrant } from "./server/config/qdrant.ts";
 import { preloadVectorsFromMySql } from "./server/services/ragService.ts";
 
 import {
@@ -16,12 +16,12 @@ import {
 import apiRoutes from "./server/routes/api.ts";
 import { isGeminiConfigured } from "./server/services/geminiService.ts";
 import { startAutomationScheduler } from "./server/services/automationScheduler.ts";
+import { healthHandler } from "./server/controllers/healthController.ts";
+import { log } from "./server/utils/logger.ts";
 
 async function startServer() {
   const app = express();
   const PORT = ENV.PORT || 3000;
-  let databaseReady = false;
-  let qdrantReady = false;
 
   app.set("trust proxy", 1);
   app.use(helmetMiddleware);
@@ -42,69 +42,9 @@ async function startServer() {
   const uploadsPath = path.join(process.cwd(), "uploads");
   app.use("/uploads", express.static(uploadsPath));
 
-  app.get("/health", (_req, res) => {
-    const ready = databaseReady && qdrantReady;
-    res.status(ready ? 200 : 503).json({
-      success: true,
-      ready,
-      status: ready ? "OK" : "DEGRADED",
-      server: "NEXUS RAG AI",
-      time: new Date().toISOString(),
-      services: {
-        server: true,
-        database: databaseReady,
-        qdrant: qdrantReady,
-        geminiConfigured: isGeminiConfigured(),
-      },
-    });
-  });
-
-  app.get("/api/health", (_req, res) => {
-    const ready = databaseReady && qdrantReady;
-    res.status(ready ? 200 : 503).json({
-      success: true,
-      ready,
-      status: ready ? "OK" : "DEGRADED",
-      server: "NEXUS RAG AI API",
-      time: new Date().toISOString(),
-      services: {
-        server: true,
-        database: databaseReady,
-        qdrant: qdrantReady,
-        geminiConfigured: isGeminiConfigured(),
-      },
-    });
-  });
+  app.get("/health", healthHandler);
 
   app.use("/api", apiLimiter, apiRoutes);
-
-  console.log("");
-  console.log("=================================================");
-  console.log("NEXUS RAG AI BACKEND STARTING");
-  console.log("=================================================");
-
-  console.log("[SYSTEM] Initializing MySQL...");
-  try {
-    databaseReady = await initDatabase();
-    console.log("[DB] MySQL initialization completed.");
-    if (databaseReady) startAutomationScheduler();
-  } catch (error: any) {
-    console.error("[DB] MySQL initialization failed:", error?.message || error);
-    databaseReady = false;
-  }
-
-  console.log("[SYSTEM] Initializing Qdrant...");
-  try {
-    qdrantReady = await initQdrant();
-    console.log("[QDRANT] Qdrant initialization completed.");
-  } catch (error: any) {
-    console.error("[QDRANT] Qdrant initialization failed:", error?.message || error);
-    qdrantReady = false;
-  }
-
-  void preloadVectorsFromMySql()
-    .then((loadedVectors) => console.log("[RAG] Loaded " + loadedVectors + " vector embeddings."))
-    .catch((error) => console.warn("[RAG] Vector preload failed:", error?.message || error));
 
   if (ENV.NODE_ENV !== "production") {
     console.log("[FRONTEND] Starting Vite development middleware...");
@@ -123,27 +63,84 @@ async function startServer() {
   }
 
   app.use((err: any, _req: express.Request, res: express.Response, _next: express.NextFunction) => {
-    console.error("[SERVER ERROR]", err);
+    log("error", "http.unhandled_error", { status: err?.status || 500, error: err });
     if (res.headersSent) return;
-    res.status(err?.status || 500).json({
+    const status = Number.isInteger(err?.status) && err.status >= 400 && err.status < 500 ? err.status : 500;
+    res.status(status).json({
       success: false,
-      message: err?.message || "Internal server error",
+      message: status < 500 && typeof err?.message === "string" ? err.message : "Internal server error",
     });
   });
 
-  app.listen(PORT, "0.0.0.0", () => {
-    console.log("");
-    console.log("=================================================");
-    console.log("NEXUS RAG AI BACKEND READY");
-    console.log("=================================================");
-    console.log("Application: http://localhost:" + PORT);
-    console.log("Health:      http://localhost:" + PORT + "/health");
-    console.log("API Health:  http://localhost:" + PORT + "/api/health");
-    console.log("API Base:    http://localhost:" + PORT + "/api");
-    console.log("MySQL:       " + ENV.MYSQL.HOST + ":" + ENV.MYSQL.PORT + "/" + ENV.MYSQL.DATABASE);
-    console.log("Qdrant:      " + new URL(ENV.QDRANT.URL).origin);
-    console.log("=================================================");
-    console.log("");
+  const server = app.listen(PORT, "0.0.0.0", () => {
+    log("info", "server.listening", { port: PORT, host: "0.0.0.0", environment: ENV.NODE_ENV });
+  });
+
+  let dependencyCheckRunning = false;
+  let schedulerStarted = false;
+  let vectorsPreloaded = false;
+  const initializeDependencies = async () => {
+    if (dependencyCheckRunning) return;
+    dependencyCheckRunning = true;
+    try {
+      let databaseReady = await checkDatabaseConnection();
+      if (!databaseReady) {
+        try {
+          databaseReady = await initDatabase();
+        } catch (error) {
+          log("error", "startup.mysql_unavailable", { error });
+        }
+      }
+      if (databaseReady && !schedulerStarted) {
+        try {
+          startAutomationScheduler();
+          schedulerStarted = true;
+        } catch (error) {
+          log("error", "startup.scheduler_failed", { error });
+        }
+      }
+
+      let qdrantReady = await checkQdrantConnection();
+      if (!qdrantReady) {
+        try {
+          qdrantReady = await initQdrant();
+        } catch (error) {
+          log("error", "startup.qdrant_unavailable", { error });
+        }
+      }
+
+      if (databaseReady && qdrantReady && isGeminiConfigured() && !vectorsPreloaded) {
+        try {
+          const loadedVectors = await preloadVectorsFromMySql();
+          log("info", "rag.vectors.preloaded", { count: loadedVectors });
+          vectorsPreloaded = true;
+        } catch (error) {
+          log("warn", "rag.vectors.preload_failed", { error });
+        }
+      }
+    } finally {
+      dependencyCheckRunning = false;
+    }
+  };
+
+  void initializeDependencies();
+  const dependencyRetry = setInterval(() => void initializeDependencies(), 30000);
+  dependencyRetry.unref();
+
+  process.on("unhandledRejection", (reason) => {
+    log("error", "process.unhandled_rejection", { error: reason });
+    server.close(() => process.exit(1));
+    setTimeout(() => process.exit(1), 5000).unref();
+  });
+  process.on("uncaughtExceptionMonitor", error => log("error", "process.uncaught_exception", { error }));
+  process.on("SIGTERM", () => {
+    clearInterval(dependencyRetry);
+    server.close(() => void closeDatabase().finally(() => process.exit(0)));
+    setTimeout(() => process.exit(1), 10000).unref();
+  });
+  process.on("SIGINT", () => {
+    clearInterval(dependencyRetry);
+    server.close(() => void closeDatabase().finally(() => process.exit(0)));
   });
 }
 
@@ -152,14 +149,6 @@ async function startServer() {
 // --------------------------------------------------
 
 startServer().catch((error) => {
-  console.error("");
-  console.error("=================================================");
-  console.error("NEXUS RAG AI FAILED TO START");
-  console.error("=================================================");
-  console.error(
-    error?.message || error
-  );
-  console.error("=================================================");
-  console.error("");
+  log("error", "server.start_failed", { error });
   process.exit(1);
 });

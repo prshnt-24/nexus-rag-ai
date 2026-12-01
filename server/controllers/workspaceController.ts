@@ -2,6 +2,7 @@ import { Request, Response } from "express";
 import crypto from "crypto";
 import { dbQuery, dbQueryOne, dbExecute } from "../config/db.ts";
 import { makeId } from "../utils/id.ts";
+import { publicErrorMessage } from "../utils/errors.ts";
 import {
   createAutomationNotification,
   executeAutomationAction,
@@ -377,6 +378,6 @@ export async function runAutomationTask(req: Request, res: Response) {
         console.error("[Workspace] Could not record automation failure:", recordError);
       }
     }
-    res.status(err?.status || 500).json({ error: err?.message || "Failed to trigger automation task." });
+    res.status(err?.status || 500).json({ error: publicErrorMessage(err, "Failed to trigger automation task.") });
   }
 }

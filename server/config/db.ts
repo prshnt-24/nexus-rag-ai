@@ -1,93 +1,59 @@
 import mysql, { type Pool, type RowDataPacket, type ResultSetHeader } from "mysql2/promise";
 import fs from "fs";
 import path from "path";
-import { execSync, spawn } from "child_process";
+import { log } from "../utils/logger.ts";
 import { ENV } from "./env.ts";
 
 let pool: Pool | null = null;
+let databaseInitialized = false;
 
-/**
- * Ensures the MySQL / MariaDB daemon is running in container / local environment
- */
-async function ensureMySqlServer(): Promise<void> {
-  // Check if server is already responding on port 3306 or unix socket
-  try {
-    const testConn = await mysql.createConnection({
-      host: ENV.MYSQL.HOST,
-      port: ENV.MYSQL.PORT,
-      user: ENV.MYSQL.USER,
-      password: ENV.MYSQL.PASSWORD,
-      connectTimeout: 1000
-    });
-    await testConn.end();
-    return;
-  } catch (err: any) {
-    // If connection failed because mysqld is not running, attempt local start
-    if (err.code === "ECONNREFUSED" || err.code === "ENOTFOUND" || err.code === "ENOENT") {
-      try {
-        if (!fs.existsSync("/run/mysqld")) {
-          fs.mkdirSync("/run/mysqld", { recursive: true });
-        }
-        try {
-          execSync("chown -R mysql:mysql /run/mysqld", { stdio: "ignore" });
-        } catch {
-          // ignore if user is not root
-        }
+function mysqlErrorCode(error: unknown): string | undefined {
+  const code = (error as { code?: unknown } | null)?.code;
+  return typeof code === "string" ? code : undefined;
+}
 
-        console.log("[DB] Starting local MariaDB/MySQL daemon on port 3306...");
-        const proc = spawn("mariadbd", ["--user=root"], {
-          detached: true,
-          stdio: "ignore"
-        });
-        proc.unref();
-
-        // Wait up to 5 seconds for daemon to initialize
-        for (let i = 0; i < 10; i++) {
-          await new Promise(r => setTimeout(r, 500));
-          try {
-            const check = await mysql.createConnection({
-              host: ENV.MYSQL.HOST,
-              port: ENV.MYSQL.PORT,
-              user: ENV.MYSQL.USER,
-              password: ENV.MYSQL.PASSWORD,
-              connectTimeout: 1000
-            });
-            await check.end();
-            console.log("[DB] Local MariaDB/MySQL daemon started successfully.");
-            return;
-          } catch {
-            // keep waiting
-          }
-        }
-      } catch (startErr) {
-        console.warn("[DB] Could not auto-start local MySQL daemon:", startErr);
-      }
-    }
+function assertMysqlConfiguration(): void {
+  const host = ENV.MYSQL.HOST.trim();
+  if (!host || !ENV.MYSQL.USER.trim() || !ENV.MYSQL.DATABASE.trim()) {
+    throw new Error("MYSQL_HOST, MYSQL_USER, and MYSQL_DATABASE must be configured.");
+  }
+  if (!Number.isInteger(ENV.MYSQL.PORT) || ENV.MYSQL.PORT < 1 || ENV.MYSQL.PORT > 65535) {
+    throw new Error("MYSQL_PORT must be a valid TCP port.");
+  }
+  if (!Number.isInteger(ENV.MYSQL.CONNECTION_LIMIT) || ENV.MYSQL.CONNECTION_LIMIT < 1) {
+    throw new Error("MYSQL_CONNECTION_LIMIT must be a positive integer.");
+  }
+  if (!Number.isInteger(ENV.MYSQL.CONNECT_TIMEOUT_MS) || ENV.MYSQL.CONNECT_TIMEOUT_MS < 1000) {
+    throw new Error("MYSQL_CONNECT_TIMEOUT_MS must be at least 1000.");
+  }
+  if (ENV.NODE_ENV === "production" && /^(localhost|127(?:\.\d{1,3}){3}|::1)$/i.test(host)) {
+    throw new Error("MYSQL_HOST must point to an external MySQL service in production.");
+  }
+  if (!ENV.MYSQL.PASSWORD && ENV.NODE_ENV === "production") {
+    throw new Error("MYSQL_PASSWORD must be configured in production.");
   }
 }
 
-/**
- * Applies schema and seed definitions directly to MySQL
- */
+export function splitSchemaStatements(schemaSql: string): string[] {
+  return schemaSql
+    .replace(/^\s*--.*$/gm, "")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .split(";")
+    .map(statement => statement.trim())
+    .filter(Boolean);
+}
+
+/** Applies schema and seed definitions directly to the selected MySQL database. */
 async function setupDatabaseTables(p: Pool): Promise<void> {
   const schemaPath = path.join(process.cwd(), "database", "schema.sql");
   const seedPath = path.join(process.cwd(), "database", "seed.sql");
 
   if (fs.existsSync(schemaPath)) {
     const schemaSql = fs.readFileSync(schemaPath, "utf-8");
-    const statements = schemaSql
-      .split(";")
-      .map(s => s.trim())
-      .filter(s => s.length > 0 && !s.startsWith("--") && !s.startsWith("/*"));
-
-    for (const stmt of statements) {
-      try {
-        await p.query(stmt);
-      } catch (err: any) {
-        // ignore benign warnings (e.g. database exists)
-      }
+    for (const stmt of splitSchemaStatements(schemaSql)) {
+      await p.query(stmt);
     }
-    console.log("[DB] MySQL schema verified & applied.");
+    log("info", "mysql.schema.applied");
   }
 
   // Message IDs are random, so timestamps with one-second precision cannot
@@ -290,49 +256,68 @@ async function setupDatabaseTables(p: Pool): Promise<void> {
  * Initializes MySQL pool as the ONLY persistent database
  */
 export async function initDatabase(): Promise<boolean> {
-  await ensureMySqlServer();
+  if (pool) await closeDatabase();
+  databaseInitialized = false;
+  assertMysqlConfiguration();
+  const nextPool = mysql.createPool({
+    host: ENV.MYSQL.HOST,
+    port: ENV.MYSQL.PORT,
+    user: ENV.MYSQL.USER,
+    password: ENV.MYSQL.PASSWORD,
+    database: ENV.MYSQL.DATABASE,
+    waitForConnections: true,
+    connectionLimit: ENV.MYSQL.CONNECTION_LIMIT,
+    queueLimit: 0,
+    multipleStatements: true,
+    charset: "utf8mb4",
+    connectTimeout: ENV.MYSQL.CONNECT_TIMEOUT_MS,
+    enableKeepAlive: true,
+    keepAliveInitialDelay: 0,
+    ...(ENV.MYSQL.SSL ? { ssl: { rejectUnauthorized: ENV.MYSQL.SSL_REJECT_UNAUTHORIZED, ...(ENV.MYSQL.SSL_CA ? { ca: ENV.MYSQL.SSL_CA } : {}) } } : {}),
+  });
+  pool = nextPool;
 
   try {
-    // 1. First ensure database exists
-    const rootConn = await mysql.createConnection({
-      host: ENV.MYSQL.HOST,
-      port: ENV.MYSQL.PORT,
-      user: ENV.MYSQL.USER,
-      password: ENV.MYSQL.PASSWORD
-    });
-    await rootConn.query(`CREATE DATABASE IF NOT EXISTS \`${ENV.MYSQL.DATABASE}\` CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;`);
-    await rootConn.end();
-
-    // 2. Initialize connection pool targeting the database
-    pool = mysql.createPool({
-      host: ENV.MYSQL.HOST,
-      port: ENV.MYSQL.PORT,
-      user: ENV.MYSQL.USER,
-      password: ENV.MYSQL.PASSWORD,
-      database: ENV.MYSQL.DATABASE,
-      waitForConnections: true,
-      connectionLimit: ENV.MYSQL.CONNECTION_LIMIT || 10,
-      queueLimit: 0,
-      multipleStatements: true,
-      charset: "utf8mb4"
-    });
-
-    const conn = await pool.getConnection();
-    console.log(`[DB] MySQL connected successfully: ${ENV.MYSQL.HOST}:${ENV.MYSQL.PORT}/${ENV.MYSQL.DATABASE}`);
+    const conn = await nextPool.getConnection();
+    await conn.query("SELECT 1");
     conn.release();
 
-    // 3. Apply schema and seed
-    await setupDatabaseTables(pool);
+    await setupDatabaseTables(nextPool);
+    databaseInitialized = true;
     await syncMemoryBridgeFromMySql();
+    log("info", "mysql.initialized", { host: ENV.MYSQL.HOST, port: ENV.MYSQL.PORT, database: ENV.MYSQL.DATABASE });
     return true;
-  } catch (err: any) {
-    console.error(`[DB] FATAL: Failed to connect to MySQL database at ${ENV.MYSQL.HOST}:${ENV.MYSQL.PORT}:`, err.message);
+  } catch (err: unknown) {
+    log("error", "mysql.initialization_failed", { host: ENV.MYSQL.HOST, port: ENV.MYSQL.PORT, code: mysqlErrorCode(err), error: err });
+    await nextPool.end().catch(() => undefined);
+    if (pool === nextPool) {
+      pool = null;
+      databaseInitialized = false;
+    }
     throw err;
   }
 }
 
+export async function checkDatabaseConnection(): Promise<boolean> {
+  if (!pool || !databaseInitialized) return false;
+  try {
+    await pool.query({ sql: "SELECT 1", timeout: 2500 });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+export async function closeDatabase(): Promise<void> {
+  if (!pool) return;
+  const activePool = pool;
+  pool = null;
+  databaseInitialized = false;
+  await activePool.end();
+}
+
 export function getPool(): Pool {
-  if (!pool) {
+  if (!pool || !databaseInitialized) {
     throw new Error("[DB] MySQL pool has not been initialized. Call initDatabase() first.");
   }
   return pool;
@@ -351,7 +336,7 @@ export async function dbQuery<T = any>(sql: string, params: any[] = []): Promise
     const [rows] = await p.query<RowDataPacket[] & any>(sql, params);
     return rows as T[];
   } catch (err) {
-    console.error("[DB] MySQL query execution error:", err);
+    log("error", "mysql.query_failed", { code: mysqlErrorCode(err), error: err });
     throw err;
   }
 }
@@ -373,7 +358,7 @@ export async function dbExecute(sql: string, params: any[] = []): Promise<Result
     const [result] = await p.execute<ResultSetHeader>(sql, params);
     return result;
   } catch (err) {
-    console.error("[DB] MySQL statement execution error:", err);
+    log("error", "mysql.statement_failed", { code: mysqlErrorCode(err), error: err });
     throw err;
   }
 }
@@ -433,7 +418,7 @@ export async function syncMemoryBridgeFromMySql(): Promise<void> {
     activeDbState.automation_tasks = await dbQuery("SELECT * FROM automations ORDER BY created_at DESC");
     console.log(`[DB] Synchronized bridge from MySQL (${activeDbState.documents.length} docs, ${activeDbState.messages.length} messages).`);
   } catch (err) {
-    console.warn("[DB] Note on syncMemoryBridgeFromMySql:", err);
+    log("warn", "mysql.memory_bridge_sync_failed", { error: err });
   }
 }
 

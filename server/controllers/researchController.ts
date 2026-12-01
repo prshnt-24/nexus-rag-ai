@@ -5,6 +5,7 @@ import { makeId } from "../utils/id.ts";
 import { detectUserContradictions } from "../services/researchService.ts";
 import { GeminiServiceError } from "../services/geminiService.ts";
 import { buildExtractiveResearch } from "../services/extractiveResearch.ts";
+import { publicErrorMessage } from "../utils/errors.ts";
 
 export async function deepResearch(req: Request, res: Response) {
   try {
@@ -93,7 +94,7 @@ Output a JSON object with:
     });
   } catch (err: any) {
     console.error("[Research] Deep research error:", err);
-    res.status(err?.status || 500).json({ error: "Failed to perform deep research: " + err.message });
+    res.status(err?.status || 500).json({ error: publicErrorMessage(err, "Failed to perform deep research.") });
   }
 }
 
@@ -103,6 +104,6 @@ export async function detectContradictions(req: Request, res: Response) {
     res.json(await detectUserContradictions(userId));
   } catch (err: any) {
     console.error("[Research] detectContradictions error:", err);
-    res.status(err?.status || 500).json({ error: "Failed to detect contradictions: " + (err?.message || "Unknown error") });
+    res.status(err?.status || 500).json({ error: publicErrorMessage(err, "Failed to detect contradictions.") });
   }
 }

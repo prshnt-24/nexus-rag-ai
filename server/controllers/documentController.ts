@@ -9,6 +9,7 @@ import { reprocessOwnedDocument } from "../services/documentIndexService.ts";
 import { generateText, resolveTextModel } from "../services/geminiService.ts";
 import { makeId } from "../utils/id.ts";
 import { validateFileSignature } from "../middleware/upload.ts";
+import { publicErrorMessage } from "../utils/errors.ts";
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes === 0) return "0 B";
@@ -424,7 +425,7 @@ export async function reprocessDocument(req: Request, res: Response) {
     });
   } catch (err: any) {
     console.error("[Docs] ReprocessDocument error:", err);
-    res.status(err?.status || 500).json({ error: err?.message || "Failed to reprocess document." });
+    res.status(err?.status || 500).json({ error: publicErrorMessage(err, "Failed to reprocess document.") });
   }
 }
 

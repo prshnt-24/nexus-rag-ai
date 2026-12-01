@@ -13,15 +13,14 @@ import * as colCtrl from "../controllers/collectionController.ts";
 import * as wsCtrl from "../controllers/workspaceController.ts";
 import * as settingsCtrl from "../controllers/settingsController.ts";
 import { getQdrantStatus } from "../config/qdrant.ts";
+import { healthHandler } from "../controllers/healthController.ts";
 import * as integrationCtrl from "../controllers/integrationController.ts";
 import * as systemCtrl from "../controllers/systemController.ts";
 
 const router = Router();
 
 // 0. Public Health Check
-router.get("/health", (req, res) => {
-  res.json({ status: "healthy", timestamp: new Date().toISOString() });
-});
+router.get("/health", healthHandler);
 router.get("/system/ai-status", requireAuth, systemCtrl.checkAiAvailability);
 
 // 1. Auth Routes (Public Login & Registration)

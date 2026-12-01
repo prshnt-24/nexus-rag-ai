@@ -3,6 +3,7 @@ import { GeminiServiceError, generateText, resolveTextModel } from "../services/
 import { dbQuery, dbQueryOne, dbExecute } from "../config/db.ts";
 import { makeId } from "../utils/id.ts";
 import { buildExtractiveChapterSummary } from "../services/extractiveSummary.ts";
+import { publicErrorMessage } from "../utils/errors.ts";
 import {
   buildExtractiveFlashcards,
   buildExtractiveMCQs,
@@ -154,7 +155,7 @@ Respond ONLY with a JSON array in the following format:
     res.json(mcqs);
   } catch (err: any) {
     console.error("[Study] MCQ generation error:", err);
-    res.status(err?.status || 500).json({ error: "Failed to generate MCQs: " + err.message });
+    res.status(err?.status || 500).json({ error: publicErrorMessage(err, "Failed to generate MCQs.") });
   }
 }
 
@@ -214,7 +215,7 @@ Output ONLY a JSON array in this format:
     res.json(flashcards);
   } catch (err: any) {
     console.error("[Study] Flashcard generation error:", err);
-    res.status(err?.status || 500).json({ error: "Failed to generate flashcards: " + err.message });
+    res.status(err?.status || 500).json({ error: publicErrorMessage(err, "Failed to generate flashcards.") });
   }
 }
 
@@ -272,7 +273,7 @@ Output ONLY a JSON array in this format:
     res.json(plan);
   } catch (err: any) {
     console.error("[Study] Study plan generation error:", err);
-    res.status(err?.status || 500).json({ error: "Failed to generate study plan: " + err.message });
+    res.status(err?.status || 500).json({ error: publicErrorMessage(err, "Failed to generate study plan.") });
   }
 }
 
@@ -364,6 +365,6 @@ ${evidence}`,
     );
     res.json({ summary: raw });
   } catch (err: any) {
-    res.status(err?.status || 500).json({ error: "Failed to generate chapter summary: " + err.message });
+    res.status(err?.status || 500).json({ error: publicErrorMessage(err, "Failed to generate chapter summary.") });
   }
 }

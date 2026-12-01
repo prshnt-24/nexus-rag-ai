@@ -25,12 +25,12 @@ services:
         sync: false
       - key: MYSQL_DATABASE
         sync: false
-      - key: QDRANT_URL
-        sync: false
-      - key: QDRANT_API_KEY
-        sync: false
-      - key: QDRANT_COLLECTION
-        value: nexus_documents
+      - key: MYSQL_CONNECTION_LIMIT
+        value: "5"
+      - key: MYSQL_CONNECT_TIMEOUT_MS
+        value: "5000"
+      - key: QDRANT_ENABLED
+        value: "false"
       - key: GEMINI_API_KEY
         sync: false
       - key: GEMINI_MODEL

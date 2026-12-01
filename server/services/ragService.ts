@@ -7,7 +7,7 @@ import {
   resolveEmbeddingModel,
   resolveTextModel,
 } from "./geminiService.ts";
-import { initQdrant, searchVectors, upsertVectors, VectorPoint } from "../config/qdrant.ts";
+import { initQdrant, isQdrantEnabled, searchVectors, upsertVectors, VectorPoint } from "../config/qdrant.ts";
 import { dbQuery, dbQueryOne, dbExecute } from "../config/db.ts";
 import { makeId } from "../utils/id.ts";
 import { detectIntent, getSecondNumberedPoint, mostRecentAssistantReply } from "./intentService.ts";
@@ -304,7 +304,7 @@ export async function indexDocumentChunks(
   let embeddingUnavailable = false;
   const embeddings = new Map<number, number[]>();
 
-  if (isGeminiConfigured()) {
+  if (isGeminiConfigured() && isQdrantEnabled()) {
     const embeddingBatchSize = 32;
     let nextBatch = 0;
     const embedNextBatch = async () => {
@@ -433,7 +433,9 @@ export async function indexDocumentChunks(
     );
   }
 
-  if (embeddingUnavailable) {
+  if (!isQdrantEnabled()) {
+    console.info(`[RAG] Qdrant is disabled; saved ${totalChunksCount} text chunks in MySQL for keyword retrieval.`);
+  } else if (embeddingUnavailable) {
     console.warn(`[RAG] Gemini embeddings are unavailable; saved ${totalChunksCount} text chunks in MySQL for keyword retrieval and later refresh.`);
   }
 
@@ -717,7 +719,7 @@ export async function executeRAG(
     file_name: string;
     category: string;
   };
-  const vectorHitsPromise = searchableDocumentIds.length > 0
+  const vectorHitsPromise = isQdrantEnabled() && searchableDocumentIds.length > 0
     ? (async () => {
         try {
           const queryEmbedding = await getEmbedding(effectiveQuery);

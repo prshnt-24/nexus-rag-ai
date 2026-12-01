@@ -81,10 +81,10 @@ Run Docker Compose to launch the production-mode app, MySQL, and Qdrant with per
 docker compose up -d
 ```
 
-If MySQL is already running locally, start only Qdrant with `docker compose up -d qdrant`. The production app in Compose uses the bundled database and vector services.
-The application can still use MySQL keyword retrieval while Gemini or Qdrant is offline. Semantic search and AI generation need working Gemini and Qdrant access. A configured Gemini key alone does not guarantee model access or available quota.
+If you want MySQL keyword-only retrieval, set `QDRANT_ENABLED=false`; Qdrant is not required for document indexing or chat retrieval in this mode. With vector search enabled, keep Qdrant running as well.
+The application can still use MySQL keyword retrieval while Qdrant is offline. Semantic retrieval needs Gemini embeddings and Qdrant; answer generation needs a working Gemini text model. A configured Gemini key alone does not guarantee model access or available quota.
 
-`/health` reports application, MySQL, and Qdrant readiness. Authenticated `GET /api/system/ai-status` makes a small live text-generation and embedding request to check Gemini access; it can return 503 when provider capacity or quota is unavailable. The health endpoint's `services.geminiConfigured` field only reports key configuration.
+`/health` requires MySQL and a configured Gemini key for readiness. Qdrant is optional: without it, the API reports a degraded status but remains healthy for MySQL keyword retrieval. Authenticated `GET /api/system/ai-status` makes a small live text-generation and embedding request to check Gemini access; it can return 503 when provider capacity or quota is unavailable. The health endpoint's `services.geminiConfigured` field only reports key configuration.
 Production containers do not seed demo accounts. Keep `.env` private and use unique production credentials. Preserve a persistent disk at `/app/uploads` when deploying on a platform that uses ephemeral containers.
 
 > **Note for Non-Docker Users:**
@@ -123,11 +123,11 @@ You have several easy, free-tier friendly options to host this application:
 ### Option A: Deploy on Render.com (Easiest Full-Stack Deployment)
 1. Push your code to a GitHub repository.
 2. In Render, create a **Blueprint** from this repository; Render reads `render.yaml` and configures the Docker API service.
-3. Before deploying, provide the prompted `MYSQL_*`, `QDRANT_*`, and `GEMINI_API_KEY` values in Render's dashboard. Use an external MySQL-compatible database and a Qdrant Cloud cluster; Render does not provision these services from this blueprint.
+3. Before deploying, provide `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE`, and `GEMINI_API_KEY` in Render's dashboard. This blueprint sets `QDRANT_ENABLED=false`, so no Qdrant service or credentials are required and document search uses MySQL keyword retrieval. For semantic vector search, set `QDRANT_ENABLED=true` and provide `QDRANT_URL` and `QDRANT_API_KEY` for an external Qdrant cluster. The MySQL account needs permission to create and alter tables in the selected database, but it does not need permission to create databases. Set `MYSQL_SSL=true` if required by the database provider.
 4. After the API is healthy, copy its public URL and set Vercel's `VITE_API_BASE_URL` to `<backend-url>/api`, then redeploy the frontend.
-5. Keep `FRONTEND_URL` set to the Vercel origin. Never put credentials in the repository or chat.
+5. Keep `FRONTEND_URL` set to the Vercel origin. The API listens on Render's `PORT` and starts serving health responses before external services finish initializing. Its readiness requires MySQL and a configured Gemini key; Qdrant can remain disabled. Never put credentials in the repository or chat.
 
-The blueprint uses Render's free web-service plan for testing. Free services can sleep when idle, and their local filesystem is ephemeral; uploaded originals in `/app/uploads` may be lost after a restart or redeploy. For durable uploads, use a plan that supports a persistent disk mounted at `/app/uploads`. MySQL and Qdrant must also use persistent external services.
+The blueprint uses Render's free web-service plan for testing. Free services can sleep when idle, and their local filesystem is ephemeral; uploaded originals in `/app/uploads` may be lost after a restart or redeploy. For durable uploads, use a plan that supports a persistent disk mounted at `/app/uploads`. MySQL must use a persistent external service.
 
 ---
 
@@ -135,7 +135,7 @@ The blueprint uses Render's free web-service plan for testing. Free services can
 1. Create a project on [Railway.app](https://railway.app).
 2. Click **+ New** -> **Database** -> **MySQL** (takes 5 seconds).
 3. Click **+ New** -> **GitHub Repo** -> select your repo.
-4. Add a Qdrant container from Railway template or connect to [cloud.qdrant.io](https://cloud.qdrant.io).
+4. For semantic vector search, add a Qdrant container from Railway template or connect to [cloud.qdrant.io](https://cloud.qdrant.io). Otherwise set `QDRANT_ENABLED=false` to use MySQL keyword retrieval.
 5. Attach a persistent volume mounted at `/app/uploads`.
 6. Set environment variables in the Railway dashboard, including `GEMINI_API_KEY` and a unique `JWT_SECRET`.
 7. Railway uses the included `Dockerfile` to build the service.

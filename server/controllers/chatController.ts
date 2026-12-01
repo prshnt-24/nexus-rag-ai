@@ -3,6 +3,7 @@ import { dbQuery, dbQueryOne, dbExecute } from "../config/db.ts";
 import { executeRAG, type RAGCitation } from "../services/ragService.ts";
 import { resolveTextModel } from "../services/geminiService.ts";
 import { makeId } from "../utils/id.ts";
+import { publicErrorMessage } from "../utils/errors.ts";
 
 async function saveCitations(userId: string, messageId: string, citations: RAGCitation[]): Promise<void> {
   const documentIds = Array.from(new Set(citations.map(citation => citation.documentId)));
@@ -146,7 +147,7 @@ export async function sendMessage(req: Request, res: Response) {
     });
   } catch (err: any) {
     console.error("[Chat] Error in sendMessage:", err);
-    res.status(err?.status || 500).json({ error: err?.message || "Failed to process RAG chat request." });
+    res.status(err?.status || 500).json({ error: publicErrorMessage(err, "Failed to process RAG chat request.") });
   }
 }
 

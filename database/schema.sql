@@ -3,9 +3,6 @@
 -- "Your Knowledge. Supercharged."
 -- ==========================================================
 
-CREATE DATABASE IF NOT EXISTS nexus_rag_ai CHARACTER SET utf8mb4 COLLATE utf8mb4_unicode_ci;
-USE nexus_rag_ai;
-
 -- 1. Users table
 CREATE TABLE IF NOT EXISTS users (
   id VARCHAR(36) PRIMARY KEY,
