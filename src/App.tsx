@@ -115,7 +115,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(Boolean(localStorage.getItem("nexus_token")));
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [authName, setAuthName] = useState("");
-  const [authEmail, setAuthEmail] = useState("rahul@nexus.ai");
+  const [authEmail, setAuthEmail] = useState("rahul@naxus.ai");
   const [authPassword, setAuthPassword] = useState("");
   const [authError, setAuthError] = useState("");
 
