@@ -102,8 +102,7 @@ export default function App() {
   const [authReady, setAuthReady] = useState(Boolean(localStorage.getItem("nexus_token")));
   const [authMode, setAuthMode] = useState<"login" | "register">("login");
   const [authName, setAuthName] = useState("");
-  // Restore the established workspace account when a browser session has expired.
-  const [authEmail, setAuthEmail] = useState("rahul@nexus.ai");
+  const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authError, setAuthError] = useState("");
 
