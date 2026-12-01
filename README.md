@@ -122,15 +122,12 @@ You have several easy, free-tier friendly options to host this application:
 
 ### Option A: Deploy on Render.com (Easiest Full-Stack Deployment)
 1. Push your code to a GitHub repository.
-2. Go to [Render.com](https://render.com) and create a **Web Service** linked to your repo.
-3. Select **Docker** environment (Render will automatically detect the root `Dockerfile`).
-4. Attach persistent storage mounted at `/app/uploads` for original uploaded files.
-5. In **Environment Variables**, add:
-   - `GEMINI_API_KEY`: Your Gemini API key.
-   - `JWT_SECRET`: Random 32+ character string.
-   - `MYSQL_HOST`, `MYSQL_PORT`, `MYSQL_USER`, `MYSQL_PASSWORD`, `MYSQL_DATABASE`: (Use a managed MySQL from Render, Aiven, or PlanetScale/TiDB).
-   - `QDRANT_URL`, `QDRANT_API_KEY`: (Use a free tier cluster from [cloud.qdrant.io](https://cloud.qdrant.io)).
-6. Click **Deploy**!
+2. In Render, create a **Blueprint** from this repository; Render reads `render.yaml` and configures the Docker API service.
+3. Before deploying, provide the prompted `MYSQL_*`, `QDRANT_*`, and `GEMINI_API_KEY` values in Render's dashboard. Use an external MySQL-compatible database and a Qdrant Cloud cluster; Render does not provision these services from this blueprint.
+4. After the API is healthy, copy its public URL and set Vercel's `VITE_API_BASE_URL` to `<backend-url>/api`, then redeploy the frontend.
+5. Keep `FRONTEND_URL` set to the Vercel origin. Never put credentials in the repository or chat.
+
+The blueprint uses Render's free web-service plan for testing. Free services can sleep when idle, and their local filesystem is ephemeral; uploaded originals in `/app/uploads` may be lost after a restart or redeploy. For durable uploads, use a plan that supports a persistent disk mounted at `/app/uploads`. MySQL and Qdrant must also use persistent external services.
 
 ---
 
