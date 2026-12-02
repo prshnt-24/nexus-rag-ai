@@ -24,11 +24,29 @@ import { parseBrowserDocument } from "./browserDocumentParser.ts";
 const configuredApiBase = import.meta.env?.VITE_API_BASE_URL?.trim();
 const supabaseUrl = import.meta.env?.VITE_SUPABASE_URL?.trim();
 const legacyProductionApiBase = import.meta.env?.PROD && configuredApiBase === "/api";
+const usesSupabaseEdgeApi = Boolean(supabaseUrl && (!configuredApiBase || legacyProductionApiBase));
+const supabaseAnonKey = import.meta.env?.VITE_SUPABASE_ANON_KEY?.trim();
 const BASE_URL = configuredApiBase && !legacyProductionApiBase
   ? configuredApiBase.replace(/\/+$/, "")
   : supabaseUrl
     ? `${supabaseUrl.replace(/\/+$/, "")}/functions/v1/api`
     : "/api";
+
+function apiFetch(url: string, options: RequestInit = {}): Promise<Response> {
+  const headers: Record<string, string> = {
+    ...(options.headers as Record<string, string> || {})
+  };
+  if (usesSupabaseEdgeApi) {
+    if (!supabaseAnonKey) {
+      throw new Error("VITE_SUPABASE_ANON_KEY must be configured to call the Supabase API.");
+    }
+    headers.apikey = supabaseAnonKey;
+    if (!Object.keys(headers).some(header => header.toLowerCase() === "authorization")) {
+      headers.Authorization = `Bearer ${supabaseAnonKey}`;
+    }
+  }
+  return fetch(url, { ...options, headers });
+}
 
 export async function ensureAuthToken(): Promise<string> {
   return localStorage.getItem("nexus_token") || "";
@@ -48,14 +66,14 @@ async function authFetch(url: string, options: RequestInit = {}): Promise<Respon
     headers["Authorization"] = `Bearer ${token}`;
   }
 
-  let res = await fetch(url, { ...options, headers });
+  let res = await apiFetch(url, { ...options, headers });
 
   // Do not silently authenticate a demo identity. Expired sessions must be re-established explicitly.
   if (res.status === 401 || res.status === 403) {
     const refreshToken = localStorage.getItem("nexus_refresh_token");
     if (refreshToken) {
       try {
-        const refreshRes = await fetch(`${BASE_URL}/auth/refresh`, {
+        const refreshRes = await apiFetch(`${BASE_URL}/auth/refresh`, {
           method: "POST",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ refreshToken })
@@ -65,7 +83,7 @@ async function authFetch(url: string, options: RequestInit = {}): Promise<Respon
           localStorage.setItem("nexus_token", refreshed.token);
           localStorage.setItem("nexus_refresh_token", refreshed.refreshToken);
           headers["Authorization"] = `Bearer ${refreshed.token}`;
-          res = await fetch(url, { ...options, headers });
+          res = await apiFetch(url, { ...options, headers });
         } else {
           localStorage.removeItem("nexus_token");
           localStorage.removeItem("nexus_refresh_token");
@@ -83,12 +101,15 @@ async function authFetch(url: string, options: RequestInit = {}): Promise<Respon
 }
 
 export async function registerUser(name: string, email: string, password: string, role = "Student") {
-  const res = await fetch(`${BASE_URL}/auth/register`, {
+  const res = await apiFetch(`${BASE_URL}/auth/register`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ name, email, password, role })
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || data.message || "Could not create account.");
+  }
   if (data.token) {
     localStorage.setItem("nexus_token", data.token);
   }
@@ -99,12 +120,15 @@ export async function registerUser(name: string, email: string, password: string
 }
 
 export async function loginUser(email: string, password: string) {
-  const res = await fetch(`${BASE_URL}/auth/login`, {
+  const res = await apiFetch(`${BASE_URL}/auth/login`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ email, password })
   });
-  const data = await res.json();
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    throw new Error(data.error || data.message || "Could not sign in.");
+  }
   if (data.token) {
     localStorage.setItem("nexus_token", data.token);
   }
@@ -119,7 +143,7 @@ export async function logoutUser(): Promise<void> {
   const refreshToken = localStorage.getItem("nexus_refresh_token");
   try {
     if (token) {
-      await fetch(`${BASE_URL}/auth/logout`, {
+      await apiFetch(`${BASE_URL}/auth/logout`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -318,7 +342,7 @@ export async function renameDocument(id: string, updates: { title?: string; cate
 
 export async function downloadDocument(id: string, fileName: string): Promise<void> {
   const token = await ensureAuthToken();
-  const res = await fetch(`${BASE_URL}/documents/${id}/download`, {
+  const res = await apiFetch(`${BASE_URL}/documents/${id}/download`, {
     headers: token ? { Authorization: `Bearer ${token}` } : {}
   });
   if (!res.ok) throw new Error("Could not download document.");
@@ -392,7 +416,7 @@ export async function* askAIStream(
   const token = await ensureAuthToken();
   if (!token) throw new Error("Please login before using the AI chat.");
 
-  const res = await fetch(`${BASE_URL}/chat/stream`, {
+  const res = await apiFetch(`${BASE_URL}/chat/stream`, {
     method: "POST",
     headers: {
       "Content-Type": "application/json",
