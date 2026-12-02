@@ -16,14 +16,14 @@ export async function getDashboardStats(req: Request, res: Response) {
   try {
     const userId = req.user?.id || "usr-rahul-001";
 
-    // 1. Query real document count from MySQL
+    // 1. Query document count from Supabase Postgres.
     const docRow = await dbQueryOne<{ count: number }>(
       "SELECT COUNT(*) as count FROM documents WHERE user_id = ?",
       [userId]
     );
     const totalDocs = docRow?.count || 0;
 
-    // 2. Query real chunk count from MySQL (and Qdrant status)
+    // 2. Query chunk count from Supabase Postgres.
     const chunkRow = await dbQueryOne<{ count: number }>(
       `SELECT COUNT(*) as count
        FROM document_chunks dc
@@ -244,7 +244,7 @@ export async function getKnowledgeGraph(req: Request, res: Response) {
   try {
     const userId = req.user?.id || "usr-rahul-001";
 
-    // Query categories and document chunk counts dynamically from MySQL
+    // Query categories and document chunk counts dynamically from Postgres.
     const categoryRows = await dbQuery<{ category: string; docCount: number; chunkCount: number }>(
       `SELECT d.category,
               COUNT(DISTINCT d.id) as docCount,

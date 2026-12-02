@@ -2,7 +2,7 @@ import { Request, Response } from "express";
 import path from "path";
 import fs from "fs";
 import { dbQuery, dbQueryOne, dbExecute } from "../config/db.ts";
-import { deleteVectorsByDocumentId } from "../config/qdrant.ts";
+import { deleteVectorsByDocumentId } from "../config/vectorStore.ts";
 import { parseDocument } from "../services/documentParser.ts";
 import { indexDocumentChunks } from "../services/ragService.ts";
 import { reprocessOwnedDocument } from "../services/documentIndexService.ts";
@@ -10,6 +10,11 @@ import { generateText, resolveTextModel } from "../services/geminiService.ts";
 import { makeId } from "../utils/id.ts";
 import { validateFileSignature } from "../middleware/upload.ts";
 import { publicErrorMessage } from "../utils/errors.ts";
+import {
+  deleteStoredDocument,
+  downloadStoredDocument,
+  uploadStoredDocument,
+} from "../services/documentStorage.ts";
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes === 0) return "0 B";
@@ -30,10 +35,11 @@ function parseDocumentTags(value: unknown): string[] {
 }
 
 /**
- * Handle multi-format document upload, parsing, semantic chunking, and MySQL + Qdrant persistence
+ * Handle document upload, parsing, semantic chunking, and Supabase persistence.
  */
 export async function uploadDocument(req: Request, res: Response) {
   let uploadedFilePath: string | null = null;
+  let storageObjectPath: string | null = null;
   let documentRecordCreated = false;
   let createdDocumentId: string | null = null;
   let documentOwnerId: string | null = null;
@@ -83,15 +89,17 @@ export async function uploadDocument(req: Request, res: Response) {
       : Promise.resolve(null);
     const summary = fallbackSummary;
 
-    // 3. Save Document record into MySQL
+    storageObjectPath = await uploadStoredDocument(file.path, userId, docId, originalName, file.mimetype);
+
+    // 3. Save document metadata in Supabase Postgres.
     await dbExecute(
       `INSERT INTO documents (id, user_id, title, file_name, file_type, file_size_bytes, file_path, status, category, total_pages, total_chunks, summary)
        VALUES (?, ?, ?, ?, ?, ?, ?, 'Indexing', ?, ?, 0, ?)`,
-      [docId, userId, title, originalName, ext, file.size, file.path, category, parsed.totalPages, summary]
+      [docId, userId, title, originalName, ext, file.size, storageObjectPath, category, parsed.totalPages, summary]
     );
     documentRecordCreated = true;
 
-    // 4. Index Chunks & Embeddings permanently into MySQL document_chunks and Qdrant
+    // 4. Index chunks and embeddings in Supabase Postgres/pgvector.
     const totalChunks = await indexDocumentChunks(
       docId,
       title,
@@ -119,13 +127,13 @@ export async function uploadDocument(req: Request, res: Response) {
       }
     });
 
-    // 6. Update user's used storage in MySQL
+    // 6. Update the user's used storage in Supabase Postgres.
     await dbExecute(
       "UPDATE users SET storage_used_bytes = storage_used_bytes + ? WHERE id = ?",
       [file.size, userId]
     );
 
-    // 7. Log upload activity in MySQL
+    // 7. Log upload activity.
     const activityId = makeId("act");
     await dbExecute(
       `INSERT INTO activities (id, user_id, title, description, activity_type)
@@ -134,11 +142,11 @@ export async function uploadDocument(req: Request, res: Response) {
         activityId,
         userId,
         `Uploaded ${originalName}`,
-        `Parsed ${parsed.totalPages} page(s) and indexed ${totalChunks} vector chunk(s) into MySQL and Qdrant`
+        `Parsed ${parsed.totalPages} page(s) and indexed ${totalChunks} vector chunk(s) into Supabase pgvector`
       ]
     );
 
-    // 8. Add notification in MySQL
+    // 8. Add notification.
     const notifId = makeId("notif");
     await dbExecute(
       `INSERT INTO notifications (id, user_id, title, message, notification_type)
@@ -178,15 +186,28 @@ export async function uploadDocument(req: Request, res: Response) {
     if (!documentRecordCreated && uploadedFilePath && fs.existsSync(uploadedFilePath)) {
       try { fs.unlinkSync(uploadedFilePath); } catch { /* clean-up is best-effort */ }
     }
+    if (!documentRecordCreated && storageObjectPath) {
+      try {
+        await deleteStoredDocument(storageObjectPath);
+      } catch (cleanupError) {
+        console.error("[Docs] Could not clean up the failed Supabase Storage upload:", cleanupError);
+      }
+    }
     const status = Number(err?.status);
     res.status(status >= 400 && status < 600 ? status : 500).json({
       error: err?.message || "Failed to process and index document."
     });
+  } finally {
+    if (uploadedFilePath && fs.existsSync(uploadedFilePath)) {
+      try { fs.unlinkSync(uploadedFilePath); } catch (cleanupError) {
+        console.warn("[Docs] Could not remove temporary upload:", cleanupError);
+      }
+    }
   }
 }
 
 /**
- * List documents permanently stored in MySQL with search, category filtering, and pagination
+ * List documents stored in Supabase Postgres with search, category filtering, and pagination
  */
 export async function listDocuments(req: Request, res: Response) {
   try {
@@ -273,7 +294,7 @@ export async function listDocuments(req: Request, res: Response) {
 }
 
 /**
- * Retrieve document details and its verified chunks permanently from MySQL
+ * Retrieve document details and its verified chunks from Supabase Postgres
  */
 export async function getDocument(req: Request, res: Response) {
   try {
@@ -359,17 +380,22 @@ export async function getDocument(req: Request, res: Response) {
 }
 
 export async function downloadDocument(req: Request, res: Response) {
-  const { id } = req.params;
-  const userId = req.user?.id;
-  if (!userId) return res.status(401).json({ error: "Authentication required." });
-  const doc = await dbQueryOne<{ file_path: string; file_name: string }>(
-    "SELECT file_path, file_name FROM documents WHERE id = ? AND user_id = ?",
-    [id, userId]
-  );
-  if (!doc?.file_path || !fs.existsSync(doc.file_path)) {
-    return res.status(404).json({ error: "Original document file was not found." });
+  try {
+    const { id } = req.params;
+    const userId = req.user?.id;
+    if (!userId) return res.status(401).json({ error: "Authentication required." });
+    const doc = await dbQueryOne<{ file_path: string; file_name: string }>(
+      "SELECT file_path, file_name FROM documents WHERE id = ? AND user_id = ?",
+      [id, userId]
+    );
+    if (!doc?.file_path) return res.status(404).json({ error: "Original document file was not found." });
+    const contents = await downloadStoredDocument(doc.file_path);
+    res.attachment(doc.file_name);
+    res.send(contents);
+  } catch (error) {
+    console.error("[Docs] Supabase Storage download failed:", error);
+    res.status(500).json({ error: "Could not download the original document." });
   }
-  res.download(doc.file_path, doc.file_name);
 }
 
 export async function renameDocument(req: Request, res: Response) {
@@ -430,7 +456,7 @@ export async function reprocessDocument(req: Request, res: Response) {
 }
 
 /**
- * Permanently delete document and its chunks from MySQL
+ * Permanently delete document and its chunks from Supabase.
  */
 export async function deleteDocument(req: Request, res: Response) {
   try {
@@ -449,22 +475,13 @@ export async function deleteDocument(req: Request, res: Response) {
       return res.status(404).json({ error: "Document not found." });
     }
 
-    // 1. Delete physical file if present
-    if (doc.file_path && fs.existsSync(doc.file_path)) {
-      try {
-        fs.unlinkSync(doc.file_path);
-      } catch (e) {
-        console.warn("[Docs] Could not delete physical file:", doc.file_path);
-      }
-    }
-
-    // 2. Delete from MySQL (cascade foreign keys clean up document_chunks, collection_documents, and citations)
-    await dbExecute("DELETE FROM documents WHERE id = ? AND user_id = ?", [id, userId]);
-
-    // 3. Delete vectors from Qdrant vector database
+    if (doc.file_path) await deleteStoredDocument(doc.file_path);
     await deleteVectorsByDocumentId(id);
 
-    // 4. Decrement user storage in MySQL
+    // Delete metadata; foreign keys cascade through chunks, mappings, and citations.
+    await dbExecute("DELETE FROM documents WHERE id = ? AND user_id = ?", [id, userId]);
+
+    // Decrement the user's used storage.
     if (doc.file_size_bytes > 0) {
       await dbExecute(
         "UPDATE users SET storage_used_bytes = GREATEST(0, storage_used_bytes - ?) WHERE id = ?",
@@ -472,7 +489,7 @@ export async function deleteDocument(req: Request, res: Response) {
       );
     }
 
-    // 5. Log deletion activity in MySQL
+    // Log deletion activity.
     const activityId = makeId("act");
     await dbExecute(
       `INSERT INTO activities (id, user_id, title, description, activity_type)

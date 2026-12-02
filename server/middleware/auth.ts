@@ -1,10 +1,10 @@
 import { Request, Response, NextFunction } from "express";
-import jwt from "jsonwebtoken";
-import { ENV } from "../config/env.ts";
 import { dbQueryOne } from "../config/db.ts";
+import { createSupabaseAuthClient } from "../config/supabase.ts";
 
 export interface AuthUser {
   id: string;
+  authUserId: string;
   email: string;
   role: string;
   name: string;
@@ -19,8 +19,7 @@ declare global {
 }
 
 /**
- * Strict authentication middleware: Requires a valid signed JWT
- * and verifies that the user exists in MySQL.
+ * Verify the bearer token with Supabase Auth and load its application profile.
  */
 export async function requireAuth(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
@@ -31,10 +30,18 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
   }
 
   try {
-    const decoded = jwt.verify(token, ENV.JWT_SECRET) as AuthUser;
+    const auth = createSupabaseAuthClient();
+    const { data, error } = await auth.auth.getUser(token);
+    if (error || !data.user) {
+      const status = error?.status === 401 ? 401 : 503;
+      return res.status(status).json({
+        error: status === 401 ? "Invalid or expired access token." : "Supabase Auth is temporarily unavailable.",
+      });
+    }
+
     const user = await dbQueryOne<{ id: string; email: string; role: string; name: string }>(
-      "SELECT id, email, role, name FROM users WHERE id = ?",
-      [decoded.id]
+      "SELECT id, email, role, name FROM users WHERE auth_user_id = ?",
+      [data.user.id]
     );
 
     if (!user) {
@@ -43,19 +50,19 @@ export async function requireAuth(req: Request, res: Response, next: NextFunctio
 
     req.user = {
       id: user.id,
+      authUserId: data.user.id,
       email: user.email,
       role: user.role,
       name: user.name
     };
     next();
-  } catch (err: any) {
-    return res.status(403).json({ error: "Invalid or expired access token." });
+  } catch (error) {
+    next(error);
   }
 }
 
 /**
- * Optional authentication: Authenticates token if provided,
- * otherwise falls back to the active user in MySQL for seamless sandbox usage.
+ * Authentication is optional only when the caller provides no bearer token.
  */
 export async function optionalAuth(req: Request, res: Response, next: NextFunction) {
   const authHeader = req.headers.authorization;
@@ -63,26 +70,32 @@ export async function optionalAuth(req: Request, res: Response, next: NextFuncti
 
   if (token) {
     try {
-      const decoded = jwt.verify(token, ENV.JWT_SECRET) as AuthUser;
+      const auth = createSupabaseAuthClient();
+      const { data, error } = await auth.auth.getUser(token);
+      if (error || !data.user) {
+        return res.status(401).json({ error: "Invalid or expired access token." });
+      }
       const user = await dbQueryOne<{ id: string; email: string; role: string; name: string }>(
-        "SELECT id, email, role, name FROM users WHERE id = ?",
-        [decoded.id]
+        "SELECT id, email, role, name FROM users WHERE auth_user_id = ?",
+        [data.user.id]
       );
       if (user) {
         req.user = {
           id: user.id,
+          authUserId: data.user.id,
           email: user.email,
           role: user.role,
           name: user.name
         };
         return next();
       }
-    } catch {
-      // ignore invalid token in optional mode and continue to default user
+      return res.status(401).json({ error: "User account not found." });
+    } catch (error) {
+      return next(error);
     }
   }
 
-  return res.status(401).json({ error: "Access token required." });
+  return next();
 }
 
 /**

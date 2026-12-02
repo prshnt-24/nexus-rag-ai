@@ -144,7 +144,7 @@ Respond ONLY with a JSON array in the following format:
         : fallbackMcqs(topic, safeCount, "General topic (no matching indexed passage)");
     }
 
-    // Save generated study module into MySQL
+    // Save the generated study module in Supabase Postgres.
     const moduleId = makeId("mod");
     await dbExecute(
       `INSERT INTO study_modules (id, user_id, title, topic, module_type, content_json)

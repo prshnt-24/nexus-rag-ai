@@ -3,30 +3,33 @@
 ## Runtime Stack
 - React 19 + TypeScript + Vite frontend
 - Express REST API and unified development server
-- MySQL 8/MariaDB for durable application data
-- Qdrant local/vector service for semantic retrieval
+- Supabase Auth for password authentication and session tokens
+- Supabase Postgres for application records and lexical retrieval
+- Supabase pgvector for cosine-similarity search
+- Supabase private Storage for original documents
 - Google Gemini for embeddings and text generation
 - Tesseract for OCR fallback
-- JWT/bcrypt authentication
+- Node.js runtime for parsing, OCR, and scheduled automation
 
 ## Request Flow
 ```mermaid
 flowchart LR
   User --> UI[React Chat UI]
   UI --> API[Express API]
-  API --> Auth[JWT + User Lookup]
-  Auth --> Intent[Intent & Context Router]
+  API --> Auth[Supabase Auth Token Verification]
+  Auth --> Profile[Supabase User Profile]
+  Profile --> Intent[Intent & Context Router]
   Intent -->|Greeting / General| LLM[Fast Direct Answer]
   Intent -->|Document RAG| Rewrite[Standalone Query Rewrite]
   Rewrite --> Search[Hybrid Retrieval]
-  Search --> MySQL[(Owned Chunk Data)]
-  Search --> Qdrant[(Owned Vector Results)]
-  MySQL --> Rerank[Rerank + Deduplicate]
-  Qdrant --> Rerank
+  Search --> Postgres[(Owned Chunk Data)]
+  Search --> Vectors[(Supabase pgvector)]
+  Postgres --> Rerank[Rerank + Deduplicate]
+  Vectors --> Rerank
   Rerank --> Evidence[Evidence Validation]
   Evidence --> LLM
   LLM --> Citations[Citation Validation]
-  Citations --> MySQL
+  Citations --> Postgres
   Citations --> UI
 ```
 
@@ -38,35 +41,21 @@ flowchart TD
   Parse --> OCR[OCR Empty Scanned Pages]
   OCR --> Chunk[Intelligent Chunking]
   Chunk --> Embed[Gemini Embeddings]
-  Embed --> SQL[(MySQL Chunks)]
-  Embed --> Vector[(Qdrant Payloads)]
+  Embed --> SQL[(Supabase Postgres + pgvector)]
+  Upload --> Storage[(Private Supabase Storage)]
   Chunk --> Entity[Entity Extraction]
   Entity --> Graph[(Knowledge Graph Tables)]
 ```
 
-## Chat Pipeline Requirements
-1. Classify greeting, general knowledge, document question, research, study or follow-up.
-2. Resolve recent conversation references into a standalone retrieval query.
-3. Select only necessary document sources and collection/document filters.
-4. Retrieve dense and lexical candidates in parallel.
-5. Filter by threshold and topical identity.
-6. Deduplicate exact and near-identical passages.
-7. Rerank and select a bounded evidence set.
-8. Generate a direct, structured answer only from validated evidence.
-9. Verify each citation supports the claim it labels.
-10. Persist only validated sources and real timing metrics.
-
 ## Security Boundaries
-- Every private route uses JWT verification and database user lookup.
-- Resource queries must include `user_id` or ownership joins.
-- Qdrant searches must include allowed document IDs and document filters.
-- Secrets remain server-side and are never returned to frontend clients.
-- Upload file paths and MIME/type validation must prevent unsafe storage/execution.
+- Supabase Auth verifies bearer tokens; the API maps auth UUIDs to application profiles.
+- Resource queries remain scoped by application `user_id`.
+- Vector search is restricted to document IDs authorized by the caller.
+- The service-role key and database password stay server-side.
+- Original documents are stored in a private bucket and served through short-lived signed URLs.
+- Parsing and OCR run only in the Node API runtime, not in the browser.
 
-## Known Architecture Gaps
-- Intent routing is not yet implemented as a standalone service.
-- No refresh-token subsystem.
-- No real background job queue/scheduler.
-- No claim-level citation verifier.
-- Knowledge graph relationships are mostly category/entity associations rather than extracted semantic relations.
-- Dashboard and settings contain some static or partially implemented values.
+## Deployment Boundary
+Supabase hosts Auth, Postgres/pgvector, and Storage. The existing Express API still
+needs a Node-compatible host for OCR, document parsing, and scheduled automation;
+the static Vercel frontend cannot replace that API runtime.

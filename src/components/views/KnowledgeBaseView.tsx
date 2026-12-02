@@ -157,7 +157,7 @@ export const KnowledgeBaseView: React.FC<KnowledgeBaseViewProps> = ({
                 {node.label}
               </h4>
               <p className="text-[11px] text-slate-400 mt-1">
-                {node.chunksCount.toLocaleString()} vector embeddings indexed in Qdrant.
+                {node.chunksCount.toLocaleString()} vector embeddings indexed in Supabase pgvector.
               </p>
             </div>
           ))}

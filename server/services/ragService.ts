@@ -7,7 +7,7 @@ import {
   resolveEmbeddingModel,
   resolveTextModel,
 } from "./geminiService.ts";
-import { initQdrant, isQdrantEnabled, searchVectors, upsertVectors, VectorPoint } from "../config/qdrant.ts";
+import { initVectorStore, searchVectors, upsertVectors, VectorPoint } from "../config/vectorStore.ts";
 import { dbQuery, dbQueryOne, dbExecute } from "../config/db.ts";
 import { makeId } from "../utils/id.ts";
 import { detectIntent, getSecondNumberedPoint, mostRecentAssistantReply } from "./intentService.ts";
@@ -198,13 +198,13 @@ export function selectRepresentativePassages<T extends { content: string; page_n
 }
 
 /**
- * Preload vector embeddings from MySQL into memory/Qdrant vector index
+ * Backfill pgvector values for legacy chunks that only have JSON embeddings.
  */
-export async function preloadVectorsFromMySql(): Promise<number> {
+export async function preloadVectorsFromSupabase(): Promise<number> {
   if (preloadRunning) return 0;
   preloadRunning = true;
   try {
-    if (!isGeminiConfigured() || !(await initQdrant())) return 0;
+    if (!isGeminiConfigured() || !(await initVectorStore())) return 0;
 
     let rows = await dbQuery<{
       id: string;
@@ -221,7 +221,9 @@ export async function preloadVectorsFromMySql(): Promise<number> {
       `SELECT c.id, c.document_id, c.chunk_index, c.page_number, c.content, c.embedding_json, c.embedding_model,
               d.title, d.file_name, d.category
        FROM document_chunks c
-       JOIN documents d ON c.document_id = d.id`
+       JOIN documents d ON c.document_id = d.id
+       WHERE c.embedding IS NULL OR c.embedding_model IS DISTINCT FROM ?`,
+      [resolveEmbeddingModel()]
     );
 
     if (!rows || rows.length === 0) {
@@ -250,7 +252,7 @@ export async function preloadVectorsFromMySql(): Promise<number> {
           console.warn("[RAG] Gemini embeddings are unavailable; remaining legacy chunks will be refreshed on a later startup.");
           break;
         }
-        // Persist generated embedding back to MySQL
+        // Persist generated embedding metadata for future pgvector backfills.
         await dbExecute(
           "UPDATE document_chunks SET embedding_json = ?, embedding_model = ? WHERE id = ?",
           [JSON.stringify(vec), embeddingModel, r.id]
@@ -278,7 +280,7 @@ export async function preloadVectorsFromMySql(): Promise<number> {
     if (points.length > 0) await upsertVectors(points);
     return points.length;
   } catch (err: any) {
-    console.warn("[RAG] Preload vectors from MySQL notice:", err.message);
+    console.warn("[RAG] Supabase pgvector backfill failed:", err.message);
     return 0;
   } finally {
     preloadRunning = false;
@@ -286,7 +288,7 @@ export async function preloadVectorsFromMySql(): Promise<number> {
 }
 
 /**
- * Index document chunks permanently into MySQL and Qdrant
+ * Index document chunks and vectors in Supabase Postgres.
  */
 export async function indexDocumentChunks(
   documentId: string,
@@ -304,7 +306,7 @@ export async function indexDocumentChunks(
   let embeddingUnavailable = false;
   const embeddings = new Map<number, number[]>();
 
-  if (isGeminiConfigured() && isQdrantEnabled()) {
+  if (isGeminiConfigured()) {
     const embeddingBatchSize = 32;
     let nextBatch = 0;
     const embedNextBatch = async () => {
@@ -402,7 +404,8 @@ export async function indexDocumentChunks(
     await dbExecute(
       `INSERT INTO knowledge_entities (id, user_id, name, entity_type, mention_count)
        VALUES ${batch.map(() => "(?, ?, ?, ?, ?)").join(", ")}
-       ON DUPLICATE KEY UPDATE mention_count = mention_count + VALUES(mention_count)`,
+       ON CONFLICT (user_id, name, entity_type) DO UPDATE
+       SET mention_count = public.knowledge_entities.mention_count + EXCLUDED.mention_count`,
       insertParameters
     );
 
@@ -427,23 +430,20 @@ export async function indexDocumentChunks(
   for (let offset = 0; offset < chunkEntityRows.length; offset += mappingBatchSize) {
     const batch = chunkEntityRows.slice(offset, offset + mappingBatchSize);
     await dbExecute(
-      `INSERT IGNORE INTO chunk_entities (chunk_id, entity_id, confidence)
-       VALUES ${batch.map(() => "(?, ?, 85.00)").join(", ")}`,
+      `INSERT INTO chunk_entities (chunk_id, entity_id, confidence)
+       VALUES ${batch.map(() => "(?, ?, 85.00)").join(", ")} ON CONFLICT DO NOTHING`,
       batch.flatMap(row => [row.chunkId, row.entityId])
     );
   }
 
-  if (!isQdrantEnabled()) {
-    console.info(`[RAG] Qdrant is disabled; saved ${totalChunksCount} text chunks in MySQL for keyword retrieval.`);
-  } else if (embeddingUnavailable) {
-    console.warn(`[RAG] Gemini embeddings are unavailable; saved ${totalChunksCount} text chunks in MySQL for keyword retrieval and later refresh.`);
+  if (embeddingUnavailable) {
+    console.warn(`[RAG] Gemini embeddings are unavailable; saved ${totalChunksCount} text chunks in Supabase Postgres for keyword retrieval and later refresh.`);
   }
 
-  // Qdrant is optional for persistence; MySQL keeps the indexed chunks available.
   try {
     if (vectorPoints.length > 0) await upsertVectors(vectorPoints);
-  } catch (error: any) {
-    console.warn(`[RAG] Qdrant unavailable; retained ${vectorPoints.length} chunks in MySQL: ${error.message}`);
+  } catch (error) {
+    console.error("[RAG] Supabase pgvector write failed; lexical chunks remain available:", error);
   }
 
   return totalChunksCount;
@@ -451,7 +451,7 @@ export async function indexDocumentChunks(
 
 /**
  * Execute Full End-to-End RAG Pipeline:
- * Question → Embedding → Qdrant Vector Search → Top Relevant Chunks → Gemini Synthesizer → Grounded Answer + Citations
+ * Question → Embedding → Supabase pgvector Search → Evidence → Gemini → Grounded Answer + Citations
  */
 export async function executeRAG(
   question: string,
@@ -719,13 +719,13 @@ export async function executeRAG(
     file_name: string;
     category: string;
   };
-  const vectorHitsPromise = isQdrantEnabled() && searchableDocumentIds.length > 0
+  const vectorHitsPromise = searchableDocumentIds.length > 0
     ? (async () => {
         try {
           const queryEmbedding = await getEmbedding(effectiveQuery);
           return await searchVectors(queryEmbedding, 40, filterDocId, searchableDocumentIds);
-        } catch {
-          // Lexical retrieval remains available if Gemini embeddings or Qdrant are unavailable.
+        } catch (error) {
+          console.warn("[RAG] Supabase pgvector retrieval failed; falling back to lexical retrieval:", error);
           return [];
         }
       })()
@@ -1453,7 +1453,7 @@ export function extractKnowledgeEntities(text: string): { name: string; type: st
     if (name.length >= 4 && name.length <= 60) entities.set(name, "Concept");
   });
 
-  const technicalTerms = text.match(/\b(?:AI|ML|RAG|API|NLP|SQL|Qdrant|MySQL|Gemini|Docker|OCR|RBAC|JWT|vector|embedding|retrieval|reranking|knowledge graph)\b/gi) || [];
+  const technicalTerms = text.match(/\b(?:AI|ML|RAG|API|NLP|SQL|Supabase|Postgres|pgvector|Gemini|Docker|OCR|RBAC|JWT|vector|embedding|retrieval|reranking|knowledge graph)\b/gi) || [];
   technicalTerms.forEach(raw => {
     const name = raw.trim();
     const normalized = name[0].toUpperCase() + name.slice(1).toLowerCase();

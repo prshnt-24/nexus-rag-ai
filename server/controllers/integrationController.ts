@@ -14,7 +14,7 @@ const providers = [
 const githubOAuthStates = new Map<string, { userId: string; expiresAt: number }>();
 
 function encryptGitHubToken(token: string): string {
-  const key = crypto.createHash("sha256").update(ENV.JWT_SECRET).digest();
+  const key = crypto.createHash("sha256").update(ENV.APP_ENCRYPTION_KEY).digest();
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv("aes-256-gcm", key, iv);
   const encrypted = Buffer.concat([cipher.update(token, "utf8"), cipher.final()]);
@@ -27,7 +27,7 @@ function encryptGitHubToken(token: string): string {
 
 function decryptGitHubToken(payload: string): string {
   const parsed = JSON.parse(payload);
-  const key = crypto.createHash("sha256").update(ENV.JWT_SECRET).digest();
+  const key = crypto.createHash("sha256").update(ENV.APP_ENCRYPTION_KEY).digest();
   const decipher = crypto.createDecipheriv("aes-256-gcm", key, Buffer.from(parsed.iv, "base64"));
   decipher.setAuthTag(Buffer.from(parsed.tag, "base64"));
   return Buffer.concat([
@@ -146,7 +146,10 @@ export async function configureIntegration(req: Request, res: Response) {
     await dbExecute(
       `INSERT INTO integration_connections (id, user_id, provider, status, secret_reference, last_error)
        VALUES (?, ?, ?, 'Configured', ?, 'Provider OAuth handshake not configured')
-       ON DUPLICATE KEY UPDATE status = 'Configured', secret_reference = VALUES(secret_reference), last_error = VALUES(last_error)`,
+       ON CONFLICT (user_id, provider) DO UPDATE SET
+         status = EXCLUDED.status,
+         secret_reference = EXCLUDED.secret_reference,
+         last_error = EXCLUDED.last_error`,
       [makeId("int"), userId, provider, secretReference]
     );
     res.status(202).json({
@@ -213,7 +216,12 @@ export async function githubOAuthCallback(req: Request, res: Response) {
       `INSERT INTO integration_connections
        (id, user_id, provider, status, config_json, secret_reference, last_sync)
        VALUES (?, ?, 'github', 'Connected', ?, 'github-oauth', NOW())
-       ON DUPLICATE KEY UPDATE status = 'Connected', config_json = VALUES(config_json), secret_reference = 'github-oauth', last_sync = NOW(), last_error = NULL`,
+       ON CONFLICT (user_id, provider) DO UPDATE SET
+         status = EXCLUDED.status,
+         config_json = EXCLUDED.config_json,
+         secret_reference = EXCLUDED.secret_reference,
+         last_sync = NOW(),
+         last_error = NULL`,
       [makeId("int"), oauthState.userId, JSON.stringify({ encryptedToken })]
     );
     res.redirect("/?integration=github&status=connected");

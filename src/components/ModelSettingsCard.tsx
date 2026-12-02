@@ -95,7 +95,7 @@ export const ModelSettingsCard: React.FC<ModelSettingsCardProps> = ({
             onChange={e => handleSelect("vectorDatabase", e.target.value)}
             className="w-full text-[11px] bg-slate-900/80 border border-slate-800 rounded-lg px-2.5 py-1.5 text-white focus:outline-none focus:border-purple-500"
           >
-            <option value="Qdrant">Qdrant (High-performance HNSW)</option>
+            <option value="Supabase pgvector">Supabase pgvector (HNSW)</option>
             <option value="Pinecone">Pinecone Vector Serverless</option>
             <option value="pgvector">PostgreSQL pgvector</option>
           </select>

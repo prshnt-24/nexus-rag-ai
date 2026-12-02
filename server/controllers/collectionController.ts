@@ -66,8 +66,8 @@ export async function addDocumentToCollection(req: Request, res: Response) {
     }
 
     await dbExecute(
-      `INSERT IGNORE INTO collection_documents (collection_id, document_id)
-       VALUES (?, ?)`,
+      `INSERT INTO collection_documents (collection_id, document_id)
+       VALUES (?, ?) ON CONFLICT DO NOTHING`,
       [collectionId, documentId]
     );
 
@@ -221,7 +221,7 @@ export async function updateKnowledgeBaseDocument(req: Request, res: Response) {
       );
     } else {
       await dbExecute(
-        "INSERT IGNORE INTO knowledge_base_documents (knowledge_base_id, document_id) VALUES (?, ?)",
+        "INSERT INTO knowledge_base_documents (knowledge_base_id, document_id) VALUES (?, ?) ON CONFLICT DO NOTHING",
         [knowledgeBaseId, documentId]
       );
     }

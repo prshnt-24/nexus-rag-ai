@@ -28,7 +28,7 @@ const DashboardScene = lazy(async () => {
 
 const PIPELINE_STEPS = ["Document", "Parser", "Chunking", "Embedding", "Retrieval", "Context", "Model", "Answer"];
 const TICKER_ITEMS = [
-  "QDRANT (HNSW)",
+  "SUPABASE PGVECTOR (HNSW)",
   "FAISS",
   "HYBRID SEARCH",
   "TOP-K RETRIEVAL",

@@ -1,11 +1,11 @@
 import type { Request, Response } from "express";
 import { checkDatabaseConnection } from "../config/db.ts";
-import { checkQdrantConnection } from "../config/qdrant.ts";
+import { checkVectorStoreConnection } from "../config/vectorStore.ts";
 import { isGeminiConfigured } from "../services/geminiService.ts";
 
 export interface HealthDependencies {
   database: boolean;
-  qdrant: boolean;
+  vectorStore: boolean;
   geminiConfigured: boolean;
 }
 
@@ -14,23 +14,23 @@ export function buildHealthPayload(services: HealthDependencies) {
   return {
     success: ready,
     ready,
-    status: ready && services.qdrant ? "healthy" : "degraded",
+    status: ready && services.vectorStore ? "healthy" : "degraded",
     server: "NEXUS RAG AI",
     timestamp: new Date().toISOString(),
     services: {
       server: true,
       database: services.database,
-      qdrant: services.qdrant,
+      vectorStore: services.vectorStore,
       geminiConfigured: services.geminiConfigured,
     },
   };
 }
 
 export async function healthHandler(_req: Request, res: Response): Promise<void> {
-  const [database, qdrant] = await Promise.all([
+  const [database, vectorStore] = await Promise.all([
     checkDatabaseConnection(),
-    checkQdrantConnection(),
+    checkVectorStoreConnection(),
   ]);
-  const payload = buildHealthPayload({ database, qdrant, geminiConfigured: isGeminiConfigured() });
+  const payload = buildHealthPayload({ database, vectorStore, geminiConfigured: isGeminiConfigured() });
   res.status(payload.ready ? 200 : 503).json(payload);
 }

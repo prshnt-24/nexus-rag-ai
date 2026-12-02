@@ -119,7 +119,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
                 onChange={e => setLocalSettings({ ...localSettings, vectorDatabase: e.target.value })}
                 className="w-full px-3 py-2 rounded-xl bg-slate-900 border border-slate-800 text-white text-xs focus:outline-none focus:border-purple-500"
               >
-                <option value="Qdrant">Qdrant (HNSW Cosine Vector Indexing)</option>
+                <option value="Supabase pgvector">Supabase pgvector (HNSW Cosine Indexing)</option>
                 <option value="Pinecone">Pinecone Vector Serverless</option>
                 <option value="pgvector">PostgreSQL pgvector</option>
               </select>

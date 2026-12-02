@@ -43,7 +43,7 @@ export async function sendMessage(req: Request, res: Response) {
     }
     const message = rawMessage;
 
-    // 1. Resolve or create conversation in MySQL
+    // 1. Resolve or create conversation in Supabase Postgres.
     let convId = conversationId;
     if (!convId) {
       convId = makeId("conv");
@@ -53,7 +53,7 @@ export async function sendMessage(req: Request, res: Response) {
         [convId, userId, title]
       );
     } else {
-      // Ensure conversation exists in MySQL
+      // Ensure the conversation belongs to the current user.
       const existing = await dbQueryOne<{ id: string }>(
         "SELECT id FROM conversations WHERE id = ? AND user_id = ?",
         [convId, userId]
@@ -75,7 +75,7 @@ export async function sendMessage(req: Request, res: Response) {
       if (!document) return res.status(404).json({ error: "Document not found." });
     }
 
-    // 2. Save User Message into MySQL
+    // 2. Save the user message.
     const userMsgId = makeId("msg-u");
     await dbExecute(
       "INSERT INTO messages (id, conversation_id, role, content) VALUES (?, ?, 'user', ?)",
@@ -95,10 +95,10 @@ export async function sendMessage(req: Request, res: Response) {
       `${row.role === "user" ? "User" : "Assistant"}: ${row.content.slice(0, 1200)}`
     );
 
-    // 3. Execute Real RAG Pipeline (Gemini Embeddings + Qdrant Vector Search + Gemini Synthesis)
+    // 3. Execute the Supabase pgvector + Gemini RAG pipeline.
     const ragResult = await executeRAG(message, model, userId, documentId, conversationHistory, collectionId, knowledgeBaseId);
 
-    // 4. Save Assistant Message with confidence & response time into MySQL
+    // 4. Save the assistant message with confidence and response time.
     const assistantMsgId = makeId("msg-a");
     const responseTimeMs = Math.round((ragResult.responseTime || 1) * 1000);
     const confidenceScore = Math.min(99.99, Math.max(0, ragResult.confidence * 100));
@@ -112,7 +112,7 @@ export async function sendMessage(req: Request, res: Response) {
     // Validate ownership once, then persist all citations in one database round trip.
     await saveCitations(userId, assistantMsgId, ragResult.citations);
 
-    // 6. Log Activity in MySQL
+    // 6. Log activity.
     const activityId = makeId("act");
     await dbExecute(
       `INSERT INTO activities (id, user_id, title, description, activity_type)

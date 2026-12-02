@@ -12,7 +12,7 @@ import * as analyticsCtrl from "../controllers/analyticsController.ts";
 import * as colCtrl from "../controllers/collectionController.ts";
 import * as wsCtrl from "../controllers/workspaceController.ts";
 import * as settingsCtrl from "../controllers/settingsController.ts";
-import { getQdrantStatus } from "../config/qdrant.ts";
+import { getVectorStoreStatus } from "../config/vectorStore.ts";
 import { healthHandler } from "../controllers/healthController.ts";
 import * as integrationCtrl from "../controllers/integrationController.ts";
 import * as systemCtrl from "../controllers/systemController.ts";
@@ -38,7 +38,7 @@ router.delete("/auth/account", requireAuth, authCtrl.deleteAccount);
 // 2. Vector DB Status (Private)
 router.get("/vector-db/status", requireAuth, async (req, res) => {
   try {
-    const status = await getQdrantStatus();
+    const status = await getVectorStoreStatus();
     res.json(status);
   } catch (err: any) {
     res.status(500).json({ error: "Failed to query vector database status." });

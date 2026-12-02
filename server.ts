@@ -4,8 +4,8 @@ import { createServer as createViteServer } from "vite";
 
 import { ENV } from "./server/config/env.ts";
 import { checkDatabaseConnection, closeDatabase, initDatabase } from "./server/config/db.ts";
-import { checkQdrantConnection, initQdrant } from "./server/config/qdrant.ts";
-import { preloadVectorsFromMySql } from "./server/services/ragService.ts";
+import { checkVectorStoreConnection, initVectorStore } from "./server/config/vectorStore.ts";
+import { preloadVectorsFromSupabase } from "./server/services/ragService.ts";
 
 import {
   helmetMiddleware,
@@ -38,9 +38,6 @@ async function startServer() {
     }
     next();
   });
-
-  const uploadsPath = path.join(process.cwd(), "uploads");
-  app.use("/uploads", express.static(uploadsPath));
 
   app.get("/health", healthHandler);
 
@@ -88,7 +85,7 @@ async function startServer() {
         try {
           databaseReady = await initDatabase();
         } catch (error) {
-          log("error", "startup.mysql_unavailable", { error });
+          log("error", "startup.supabase_postgres_unavailable", { error });
         }
       }
       if (databaseReady && !schedulerStarted) {
@@ -100,18 +97,18 @@ async function startServer() {
         }
       }
 
-      let qdrantReady = await checkQdrantConnection();
-      if (!qdrantReady) {
+      let vectorStoreReady = await checkVectorStoreConnection();
+      if (!vectorStoreReady && databaseReady) {
         try {
-          qdrantReady = await initQdrant();
+          vectorStoreReady = await initVectorStore();
         } catch (error) {
-          log("error", "startup.qdrant_unavailable", { error });
+          log("error", "startup.pgvector_unavailable", { error });
         }
       }
 
-      if (databaseReady && qdrantReady && isGeminiConfigured() && !vectorsPreloaded) {
+      if (databaseReady && vectorStoreReady && isGeminiConfigured() && !vectorsPreloaded) {
         try {
-          const loadedVectors = await preloadVectorsFromMySql();
+          const loadedVectors = await preloadVectorsFromSupabase();
           log("info", "rag.vectors.preloaded", { count: loadedVectors });
           vectorsPreloaded = true;
         } catch (error) {

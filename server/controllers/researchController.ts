@@ -72,7 +72,7 @@ Output a JSON object with:
       result = buildExtractiveResearch(topic, docs);
     }
 
-    // Save research session in MySQL
+    // Save the research session in Supabase Postgres.
     const sessionId = makeId("res");
     await dbExecute(
       `INSERT INTO research_sessions (id, user_id, topic, summary, findings_json, contradictions_json, sources_json)

@@ -16,7 +16,7 @@ export async function getModelSettings(req: Request, res: Response) {
     res.json({
       llmModel: settings?.llm_model || ENV.GEMINI_MODEL,
       embeddingModel: settings?.embedding_model || ENV.GEMINI_EMBEDDING_MODEL,
-      vectorDatabase: settings?.vector_database || "Qdrant",
+      vectorDatabase: settings?.vector_database || "Supabase pgvector",
       hybridSearch: settings ? Boolean(settings.hybrid_search) : true,
       reranking: settings ? Boolean(settings.reranking) : true,
       citations: settings ? Boolean(settings.citations_enabled) : true,
@@ -36,7 +36,7 @@ export async function updateModelSettings(req: Request, res: Response) {
     const {
       llmModel = ENV.GEMINI_MODEL,
       embeddingModel = ENV.GEMINI_EMBEDDING_MODEL,
-      vectorDatabase = "Qdrant",
+      vectorDatabase = "Supabase pgvector",
       hybridSearch = true,
       reranking = true,
       citations = true,
@@ -103,10 +103,10 @@ export async function updateNotificationSettings(req: Request, res: Response) {
     await dbExecute(
       `INSERT INTO user_settings (id, user_id, notification_system, notification_study, notification_upload)
        VALUES (?, ?, ?, ?, ?)
-       ON DUPLICATE KEY UPDATE
-         notification_system = VALUES(notification_system),
-         notification_study = VALUES(notification_study),
-         notification_upload = VALUES(notification_upload)`,
+       ON CONFLICT (user_id) DO UPDATE SET
+         notification_system = EXCLUDED.notification_system,
+         notification_study = EXCLUDED.notification_study,
+         notification_upload = EXCLUDED.notification_upload`,
       [makeId("set"), userId, system, study, upload]
     );
     res.json({ system, study, upload });

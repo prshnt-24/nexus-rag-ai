@@ -15,7 +15,7 @@ WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci --omit=dev && npm cache clean --force
 COPY --from=build /app/dist ./dist
-COPY --from=build /app/database ./database
+COPY --from=build /app/supabase ./supabase
 RUN mkdir -p /app/uploads && chown -R node:node /app
 
 USER node

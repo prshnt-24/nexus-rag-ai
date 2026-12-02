@@ -7,7 +7,7 @@ const stages: { label: string; detail: string; icon: LucideIcon }[] = [
   { label: "Parser", detail: "Readable content is extracted while page context is retained.", icon: Braces },
   { label: "Chunking", detail: "Text is organized into retrieval sized passages.", icon: Layers3 },
   { label: "Embedding", detail: "Passages are represented as semantic vectors.", icon: Sparkles },
-  { label: "Qdrant", detail: "Vector search makes relevant passages discoverable.", icon: Database },
+  { label: "Supabase pgvector", detail: "Vector search makes relevant passages discoverable.", icon: Database },
   { label: "Retrieval", detail: "A question finds the closest matching passages.", icon: Search },
   { label: "Context", detail: "Source passages and page references ground the prompt.", icon: Workflow },
   { label: "Gemini", detail: "The configured language model writes from retrieved context.", icon: Bot },

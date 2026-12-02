@@ -21,7 +21,7 @@ export async function createWorkspace(req: Request, res: Response) {
       [id, name.slice(0, 150), userId]
     );
     await dbExecute(
-      "INSERT IGNORE INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'Owner')",
+      "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, 'Owner') ON CONFLICT DO NOTHING",
       [id, userId]
     );
     res.status(201).json({ id, name, ownerId: userId });
@@ -140,7 +140,7 @@ export async function acceptInvitation(req: Request, res: Response) {
       return res.status(403).json({ error: "This invitation belongs to a different account." });
     }
     await dbExecute(
-      "INSERT IGNORE INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?)",
+      "INSERT INTO workspace_members (workspace_id, user_id, role) VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
       [invite.workspace_id, userId, invite.role]
     );
     await dbExecute(
