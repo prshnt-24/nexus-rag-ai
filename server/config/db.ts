@@ -88,9 +88,10 @@ export async function initDatabase(): Promise<boolean> {
 
   try {
     await nextPool.query("SELECT 1");
-    await setupDatabaseSchema(nextPool);
+    if (ENV.SUPABASE.AUTO_MIGRATE) {
+      await setupDatabaseSchema(nextPool);
+    }
     databaseInitialized = true;
-    await syncMemoryBridgeFromSupabase();
     log("info", "supabase.postgres.initialized");
     return true;
   } catch (error) {
@@ -163,67 +164,4 @@ export async function dbExecute(sql: string, params: unknown[] = []): Promise<Dm
     log("error", "supabase.postgres.statement_failed", { error });
     throw error;
   }
-}
-
-export interface DatabaseState {
-  users: Record<string, unknown>[];
-  user_settings: Record<string, unknown>[];
-  documents: Record<string, unknown>[];
-  document_chunks: Record<string, unknown>[];
-  collections: Record<string, unknown>[];
-  collection_documents: Record<string, unknown>[];
-  conversations: Record<string, unknown>[];
-  messages: Record<string, unknown>[];
-  message_citations: Record<string, unknown>[];
-  activity_logs: Record<string, unknown>[];
-  notifications: Record<string, unknown>[];
-  team_members: Record<string, unknown>[];
-  automation_tasks: Record<string, unknown>[];
-}
-
-const activeDbState: DatabaseState = {
-  users: [],
-  user_settings: [],
-  documents: [],
-  document_chunks: [],
-  collections: [],
-  collection_documents: [],
-  conversations: [],
-  messages: [],
-  message_citations: [],
-  activity_logs: [],
-  notifications: [],
-  team_members: [],
-  automation_tasks: [],
-};
-
-export async function syncMemoryBridgeFromSupabase(): Promise<void> {
-  if (!pool || !databaseInitialized) return;
-  try {
-    activeDbState.users = await dbQuery("SELECT * FROM users");
-    activeDbState.user_settings = await dbQuery("SELECT * FROM user_settings");
-    activeDbState.documents = await dbQuery("SELECT * FROM documents ORDER BY created_at DESC");
-    activeDbState.document_chunks = await dbQuery("SELECT * FROM document_chunks");
-    activeDbState.collections = await dbQuery("SELECT * FROM collections ORDER BY created_at DESC");
-    activeDbState.collection_documents = await dbQuery("SELECT * FROM collection_documents");
-    activeDbState.conversations = await dbQuery("SELECT * FROM conversations ORDER BY updated_at DESC");
-    activeDbState.messages = await dbQuery("SELECT * FROM messages ORDER BY sequence_id ASC");
-    activeDbState.message_citations = await dbQuery("SELECT * FROM citations");
-    activeDbState.activity_logs = await dbQuery("SELECT * FROM activities ORDER BY created_at DESC");
-    activeDbState.notifications = await dbQuery("SELECT * FROM notifications ORDER BY created_at DESC");
-    activeDbState.team_members = await dbQuery(
-      "SELECT wm.*, u.name, u.email, u.avatar_url FROM workspace_members wm JOIN users u ON wm.user_id = u.id"
-    );
-    activeDbState.automation_tasks = await dbQuery("SELECT * FROM automations ORDER BY created_at DESC");
-  } catch (error) {
-    log("warn", "supabase.postgres.memory_bridge_sync_failed", { error });
-  }
-}
-
-export function getDbState(): DatabaseState {
-  return activeDbState;
-}
-
-export function saveFallbackDb(): void {
-  // Persistent application data is stored in Supabase Postgres.
 }

@@ -1,0 +1,4 @@
+project_id = "nexus-rag-ai"
+
+[functions.api]
+verify_jwt = false

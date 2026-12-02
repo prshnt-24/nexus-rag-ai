@@ -12,3 +12,4 @@ storage/
 database/seed.sql
 .qdrant-initialized
 .vercel
+/supabase/.temp/

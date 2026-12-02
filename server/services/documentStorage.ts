@@ -7,6 +7,24 @@ function storage() {
   return requireSupabaseAuth().admin.storage.from(ENV.SUPABASE.STORAGE_BUCKET);
 }
 
+function storedDocumentPath(userId: string, documentId: string, originalName: string): string {
+  const safeName = path.basename(originalName).replace(/[^a-zA-Z0-9._-]/g, "_");
+  return `${userId}/${documentId}/${safeName}`;
+}
+
+export async function createSignedDocumentUploadUrl(
+  userId: string,
+  documentId: string,
+  originalName: string
+): Promise<{ objectPath: string; token: string }> {
+  const objectPath = storedDocumentPath(userId, documentId, originalName);
+  const { data, error } = await storage().createSignedUploadUrl(objectPath, { upsert: false });
+  if (error || !data?.token) {
+    throw new Error(`Could not create a signed document upload URL: ${error?.message || "No upload token returned."}`);
+  }
+  return { objectPath, token: data.token };
+}
+
 export async function uploadStoredDocument(
   localPath: string,
   userId: string,
@@ -14,8 +32,7 @@ export async function uploadStoredDocument(
   originalName: string,
   contentType: string
 ): Promise<string> {
-  const safeName = path.basename(originalName).replace(/[^a-zA-Z0-9._-]/g, "_");
-  const objectPath = `${userId}/${documentId}/${safeName}`;
+  const objectPath = storedDocumentPath(userId, documentId, originalName);
   const contents = await fs.readFile(localPath);
   const { error } = await storage().upload(objectPath, contents, {
     contentType,

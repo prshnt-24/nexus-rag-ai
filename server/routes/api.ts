@@ -51,7 +51,9 @@ router.get("/knowledge-graph", requireAuth, analyticsCtrl.getKnowledgeGraph);
 router.get("/citations", requireAuth, analyticsCtrl.listCitations);
 
 // 4. Documents (Private)
-router.post("/documents/upload", requireAuth, upload.single("file"), docCtrl.uploadDocument);
+router.post("/documents/upload-url", requireAuth, docCtrl.createDocumentUploadUrl);
+router.post("/documents/complete-upload", requireAuth, docCtrl.completeDocumentUpload);
+router.post("/documents/upload", requireAuth, upload.single("file"), (req, res) => docCtrl.uploadDocument(req, res));
 router.get("/documents", requireAuth, docCtrl.listDocuments);
 router.get("/documents/:id", requireAuth, docCtrl.getDocument);
 router.get("/documents/:id/download", requireAuth, docCtrl.downloadDocument);

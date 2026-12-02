@@ -44,11 +44,7 @@ GEMINI_FALLBACK_MODELS="gemini-3.7-flash,gemini-3.5-flash"
 GEMINI_EMBEDDING_MODEL="gemini-embedding-2-preview"
 GEMINI_EMBEDDING_DIMENSIONS="768"
 
-# 2. Application URL
-APP_URL="http://localhost:3000"
-VITE_API_BASE_URL="/api"
-
-# 3. Supabase project (Auth, Postgres, pgvector, and Storage)
+# 2. Supabase project (Auth, Postgres, pgvector, and Storage)
 SUPABASE_URL="https://<project-ref>.supabase.co"
 SUPABASE_ANON_KEY="<public anon key>"
 SUPABASE_SERVICE_ROLE_KEY="<private service-role key>"
@@ -56,29 +52,22 @@ SUPABASE_DB_URL="postgresql://postgres:<database-password>@db.<project-ref>.supa
 SUPABASE_DB_SSL="true"
 SUPABASE_STORAGE_BUCKET="documents"
 
-# 4. Private API-side encryption secret (GitHub integration tokens)
-APP_ENCRYPTION_KEY="<unique random secret of at least 32 characters>"
-
-# 5. Gemini API Key
-GEMINI_API_KEY="<Google AI Studio API key>"
-GEMINI_MODEL="gemini-flash-latest"
-GEMINI_EMBEDDING_MODEL="gemini-embedding-2-preview"
-GEMINI_EMBEDDING_DIMENSIONS="768"
-
-# Optional GitHub OAuth integration
-GITHUB_CLIENT_ID=""
-GITHUB_CLIENT_SECRET=""
-GITHUB_REDIRECT_URI="http://localhost:3000/api/integrations/github/callback"
+# 3. Browser configuration (use /api locally; leave blank on Vercel)
+VITE_API_BASE_URL="/api"
+VITE_SUPABASE_URL="https://<project-ref>.supabase.co"
+VITE_SUPABASE_ANON_KEY="<public anon key>"
+VITE_SUPABASE_STORAGE_BUCKET="documents"
 ```
 
 ---
 
 ### Step 3: Run the application
 
-The app applies its Supabase SQL schema at startup. Supabase Auth handles sessions,
-Postgres stores application data and pgvector embeddings, and private Storage holds
-uploaded originals. Set the Supabase Auth Site URL to your frontend origin and allow
-`http://localhost:3000` for local development.
+For local development, the optional Express server uses the server-only values above
+and Vite serves the frontend. Supabase Auth handles sessions, Postgres stores
+application data and pgvector embeddings, and private Storage holds uploaded originals.
+Set the Supabase Auth Site URL to your frontend origin and allow
+`http://localhost:5173` for local development.
 
 ```bash
 npm run dev
@@ -88,60 +77,50 @@ Open the app:
 👉 **[http://localhost:3000](http://localhost:3000)**
 
 Use **Sign Up** to create an account. If email confirmation is enabled in Supabase,
-confirm the email before signing in. The Node API still runs separately from Supabase
-because PDF/DOCX parsing, OCR, and scheduled work need a Node-compatible runtime.
-`/health` requires Supabase Postgres and a configured Gemini key; pgvector status is
-reported separately. Authenticated `GET /api/system/ai-status` checks live Gemini access.
+confirm the email before signing in. Locally, `npm run dev` starts the Express
+compatibility API and Vite together. Production API requests go directly to the
+Supabase Edge Function; Vercel hosts only the static frontend.
 
 ---
 
 ## 🚀 How to Host & Deploy to Production
 
-You have several easy, free-tier friendly options to host this application:
+The production backend is hosted entirely on Supabase: Auth, Postgres/pgvector,
+private Storage, and the `api` Edge Function. Vercel serves only the Vite build.
 
-### Supabase services and the Node API
+1. In Supabase, set the Auth Site URL to the Vercel domain and add your Vercel domain
+   and `http://localhost:5173` to allowed redirect URLs.
+2. Authenticate the Supabase CLI locally, link this repository to the project, then
+   apply both migrations and deploy the API:
+   ```bash
+   supabase login
+   supabase link --project-ref <project-ref>
+   supabase db push
+   supabase functions deploy api
+   ```
+3. Supabase supplies `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and
+   `SUPABASE_SERVICE_ROLE_KEY` to Edge Functions. Configure the Gemini secrets
+   `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, and
+   `GEMINI_EMBEDDING_MODEL`; `SUPABASE_STORAGE_BUCKET` defaults to `documents`.
+   For GitHub integration, also configure
+   `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`,
+   `GITHUB_REDIRECT_URI` (the deployed function callback), and `FRONTEND_URL`.
+   Keep service-role, Gemini, and OAuth secrets out of Vercel and all `VITE_` values.
+4. In Vercel, import the repository with the committed static `vercel.json` settings.
+   Set only `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and
+   `VITE_SUPABASE_STORAGE_BUCKET=documents` as frontend environment variables. Leave
+   `VITE_API_BASE_URL` empty so the browser uses `/functions/v1/api`.
+5. After deployment, smoke-test `/functions/v1/api/health`, registration/login,
+   document upload/index/download, chat citations, and the key study/research routes.
 
-Supabase provides Auth, Postgres, pgvector, and private document Storage. The Express
-API must still be deployed to a Node-compatible host; Supabase Edge Functions are not
-a drop-in runtime for the existing OCR/parser and scheduler. Set the API's
-`SUPABASE_DB_URL`, `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`,
-and `GEMINI_API_KEY` as server-side environment variables. Keep the service-role key
-and database password out of Vite variables, source control, and chat.
-
-The repository is configured for Railway using the included Dockerfile and
-`railway.json`. Create a Railway project from the GitHub repository, then set the
-server environment variables listed in `.env.example` in Railway's Variables
-settings. Use the Supabase session-pooler connection string if the direct database
-host is not reachable from Railway. After deployment, set Vercel's
-`VITE_API_BASE_URL` to the Railway public domain followed by `/api`, and set the
-API's `FRONTEND_URL` to the Vercel site origin.
+Uploads are parsed in the browser (PDF, DOCX, text, Markdown, CSV; scanned PDFs use
+browser OCR), then indexed through the Supabase Edge Function. The private Storage
+bucket and API enforce a 50 MB upload limit. Scheduled automations require a
+Supabase-supported scheduled invocation of `automation/cron` with
+`AUTOMATION_CRON_SECRET`; configure that scheduler separately if recurring tasks are
+needed.
 
 ---
-
-### Option C: Deploy on VPS (Ubuntu / DigitalOcean / AWS EC2)
-1. Clone your repo on the VPS:
-   ```bash
-   git clone https://github.com/your-username/nexus-rag-ai.git
-   cd nexus-rag-ai
-   ```
-2. Set up the environment with Supabase connection values, Gemini credentials, and a unique `APP_ENCRYPTION_KEY`.
-3. Build and run using Docker:
-   ```bash
-   docker build -t nexus-rag-ai .
-   docker run -d -p 3000:3000 --env-file .env -v nexus-uploads:/app/uploads nexus-rag-ai
-   ```
-4. Set up Nginx as reverse proxy with SSL via Let's Encrypt (`certbot --nginx -d yourdomain.com`).
-
----
-
-### Option D: Deploy the frontend on Vercel
-
-1. Import `prshnt-24/nexus-rag-ai` into Vercel.
-2. Keep the Root Directory as `./`; the included `vercel.json` builds only the Vite frontend.
-3. Set `VITE_API_BASE_URL` to the public backend API URL ending in `/api` (for example, `https://api.example.com/api`), then deploy.
-4. Configure the backend's `FRONTEND_URL` to the Vercel domain.
-
-Vercel hosts only the static frontend. The Express API still needs a Node-compatible host; Supabase stores the database, auth data, vectors, and uploaded originals. Without `VITE_API_BASE_URL`, API requests use `/api` on the Vercel domain and will not reach the backend. Never set this variable to `localhost` for a public deployment.
 
 ### Existing MySQL data migration
 
@@ -164,8 +143,9 @@ their stored paths before starting the import.
 ## 📁 Project Architecture
 
 ```
-├── supabase/migrations/    # Postgres, pgvector, and Storage schema
-├── server/                 # Express backend
+├── supabase/migrations/    # Postgres, pgvector, RLS, and Storage schema
+├── supabase/functions/     # Production Supabase Edge API
+├── server/                 # Local Express compatibility API
 │   ├── config/             # Supabase Postgres/Auth and pgvector
 │   ├── controllers/        # Auth, Documents, Chat RAG, Study, Research, Analytics
 │   ├── middleware/         # Supabase Auth, rate limiting, file upload (Multer)
@@ -175,8 +155,6 @@ their stored paths before starting the import.
 │   ├── components/         # Modular UI views (Chat, Documents, Analytics, Study, etc.)
 │   ├── services/           # Frontend API client
 │   └── types.ts            # TypeScript interfaces
-├── docker-compose.yml      # Node API container (connects to Supabase)
-├── Dockerfile              # Production multi-stage Docker build
 └── package.json            # Scripts and dependencies
 ```
 
@@ -187,8 +165,8 @@ their stored paths before starting the import.
 | Command | Description |
 |---|---|
 | `npm run dev` | Starts backend + Vite frontend in development mode on port 3000 |
-| `npm run build` | Builds production frontend to `/dist` and bundles server to `/dist/server.cjs` |
-| `npm run build:frontend` | Builds only the static Vite frontend for Vercel |
+| `npm run build` | Builds the frontend and local Express compatibility server |
+| `npm run build:frontend` | Builds the Vite frontend for Vercel |
 | `npm run start` | Runs the compiled production server (`node dist/server.cjs`) |
 | `npm run lint` | Runs TypeScript type checking |
 | `npm run migrate:mysql-to-supabase` | Imports legacy MySQL data into an empty Supabase project |

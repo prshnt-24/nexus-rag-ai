@@ -1,6 +1,8 @@
 import { Request, Response } from "express";
+import os from "node:os";
 import path from "path";
 import fs from "fs";
+import { Readable } from "node:stream";
 import { dbQuery, dbQueryOne, dbExecute } from "../config/db.ts";
 import { deleteVectorsByDocumentId } from "../config/vectorStore.ts";
 import { parseDocument } from "../services/documentParser.ts";
@@ -11,10 +13,61 @@ import { makeId } from "../utils/id.ts";
 import { validateFileSignature } from "../middleware/upload.ts";
 import { publicErrorMessage } from "../utils/errors.ts";
 import {
+  createSignedDocumentUploadUrl,
   deleteStoredDocument,
   downloadStoredDocument,
   uploadStoredDocument,
 } from "../services/documentStorage.ts";
+
+const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
+const allowedUploadExtensions = new Set([".pdf", ".docx", ".txt", ".md", ".csv"]);
+const allowedUploadMimeTypes = new Set([
+  "application/pdf",
+  "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+  "text/plain",
+  "text/markdown",
+  "text/csv",
+  "application/csv",
+]);
+
+function safeStoredFileName(fileName: string): string {
+  return path.basename(fileName).replace(/[^a-zA-Z0-9._-]/g, "_");
+}
+
+export async function createDocumentUploadUrl(req: Request, res: Response): Promise<void> {
+  const userId = req.user?.id;
+  const fileName = typeof req.body?.fileName === "string" ? req.body.fileName.trim() : "";
+  const fileSizeBytes = Number(req.body?.fileSizeBytes);
+  const contentType = typeof req.body?.contentType === "string" ? req.body.contentType : "";
+  const extension = path.extname(fileName).toLowerCase();
+
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required." });
+    return;
+  }
+  if (
+    !fileName ||
+    fileName.length > 255 ||
+    !allowedUploadExtensions.has(extension) ||
+    !Number.isSafeInteger(fileSizeBytes) ||
+    fileSizeBytes < 1 ||
+    fileSizeBytes > MAX_UPLOAD_BYTES ||
+    (contentType && !allowedUploadMimeTypes.has(contentType))
+  ) {
+    res.status(400).json({ error: "The file name, type, or size is not supported." });
+    return;
+  }
+
+  try {
+    const documentId = makeId("doc");
+    const { objectPath, token } = await createSignedDocumentUploadUrl(userId, documentId, fileName);
+    res.status(201).json({ documentId, objectPath, token });
+  } catch (error) {
+    res.status(503).json({
+      error: error instanceof Error ? error.message : "Could not prepare the document upload.",
+    });
+  }
+}
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes === 0) return "0 B";
@@ -37,7 +90,11 @@ function parseDocumentTags(value: unknown): string[] {
 /**
  * Handle document upload, parsing, semantic chunking, and Supabase persistence.
  */
-export async function uploadDocument(req: Request, res: Response) {
+export async function uploadDocument(
+  req: Request,
+  res: Response,
+  preuploaded?: { documentId: string; objectPath: string }
+) {
   let uploadedFilePath: string | null = null;
   let storageObjectPath: string | null = null;
   let documentRecordCreated = false;
@@ -49,6 +106,7 @@ export async function uploadDocument(req: Request, res: Response) {
       return res.status(400).json({ error: "No file provided for upload." });
     }
     uploadedFilePath = file.path;
+    storageObjectPath = preuploaded?.objectPath || null;
     const extForValidation = (path.extname(file.originalname).replace(".", "") || "pdf").toLowerCase();
     if (!validateFileSignature(file.path, extForValidation)) {
       const error: any = new Error("The file content does not match its declared file type.");
@@ -62,7 +120,7 @@ export async function uploadDocument(req: Request, res: Response) {
 
     const originalName = file.originalname || "document.pdf";
     const ext = (path.extname(originalName).replace(".", "") || "PDF").toUpperCase();
-    const docId = makeId("doc");
+    const docId = preuploaded?.documentId || makeId("doc");
     createdDocumentId = docId;
     const title = path.basename(originalName, path.extname(originalName)).replace(/[_-]/g, " ").trim() || "Untitled Document";
 
@@ -89,7 +147,8 @@ export async function uploadDocument(req: Request, res: Response) {
       : Promise.resolve(null);
     const summary = fallbackSummary;
 
-    storageObjectPath = await uploadStoredDocument(file.path, userId, docId, originalName, file.mimetype);
+    storageObjectPath = preuploaded?.objectPath
+      || await uploadStoredDocument(file.path, userId, docId, originalName, file.mimetype);
 
     // 3. Save document metadata in Supabase Postgres.
     await dbExecute(
@@ -203,6 +262,77 @@ export async function uploadDocument(req: Request, res: Response) {
         console.warn("[Docs] Could not remove temporary upload:", cleanupError);
       }
     }
+  }
+}
+
+export async function completeDocumentUpload(req: Request, res: Response): Promise<void> {
+  const userId = req.user?.id;
+  const documentId = typeof req.body?.documentId === "string" ? req.body.documentId : "";
+  const objectPath = typeof req.body?.objectPath === "string" ? req.body.objectPath : "";
+  const fileName = typeof req.body?.fileName === "string" ? req.body.fileName.trim() : "";
+  const fileSizeBytes = Number(req.body?.fileSizeBytes);
+  const contentType = typeof req.body?.contentType === "string" ? req.body.contentType : "application/octet-stream";
+  const extension = path.extname(fileName).toLowerCase();
+
+  if (!userId) {
+    res.status(401).json({ error: "Authentication required." });
+    return;
+  }
+  if (
+    !/^doc-[a-zA-Z0-9-]{8,80}$/.test(documentId) ||
+    !fileName ||
+    fileName.length > 255 ||
+    !allowedUploadExtensions.has(extension) ||
+    !Number.isSafeInteger(fileSizeBytes) ||
+    fileSizeBytes < 1 ||
+    fileSizeBytes > MAX_UPLOAD_BYTES ||
+    objectPath !== `${userId}/${documentId}/${safeStoredFileName(fileName)}`
+  ) {
+    res.status(400).json({ error: "The uploaded document metadata is invalid." });
+    return;
+  }
+
+  let temporaryPath: string | null = null;
+  try {
+    const existing = await dbQueryOne<{ id: string }>(
+      "SELECT id FROM documents WHERE id = ? AND user_id = ?",
+      [documentId, userId]
+    );
+    if (existing) {
+      res.status(409).json({ error: "This document upload has already been processed." });
+      return;
+    }
+
+    const contents = await downloadStoredDocument(objectPath);
+    if (contents.length !== fileSizeBytes || contents.length > MAX_UPLOAD_BYTES) {
+      throw Object.assign(new Error("Uploaded file size does not match the requested size."), { status: 422 });
+    }
+
+    temporaryPath = path.join(os.tmpdir(), `nexus-upload-${makeId("tmp")}${extension}`);
+    await fs.promises.writeFile(temporaryPath, contents, { flag: "wx" });
+    req.body = { category: typeof req.body?.category === "string" ? req.body.category : "General" };
+    req.file = {
+      fieldname: "file",
+      originalname: fileName,
+      encoding: "7bit",
+      mimetype: contentType,
+      size: contents.length,
+      stream: Readable.from(contents),
+      destination: os.tmpdir(),
+      filename: path.basename(temporaryPath),
+      path: temporaryPath,
+      buffer: contents,
+    };
+    await uploadDocument(req, res, { documentId, objectPath });
+  } catch (error) {
+    if (temporaryPath) await fs.promises.rm(temporaryPath, { force: true });
+    await deleteStoredDocument(objectPath).catch(cleanupError => {
+      console.warn("[Docs] Could not clean up an incomplete signed upload:", cleanupError);
+    });
+    const status = Number((error as { status?: number })?.status);
+    res.status(status >= 400 && status < 600 ? status : 500).json({
+      error: error instanceof Error ? error.message : "Could not process the uploaded document.",
+    });
   }
 }
 

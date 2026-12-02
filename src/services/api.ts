@@ -18,9 +18,17 @@ import {
   TeamMember,
   AutomationTask
 } from "../types.ts";
+import { resolveDocumentContentType, uploadToSignedDocumentPath } from "./supabaseStorage.ts";
+import { parseBrowserDocument } from "./browserDocumentParser.ts";
 
 const configuredApiBase = import.meta.env?.VITE_API_BASE_URL?.trim();
-const BASE_URL = configuredApiBase ? configuredApiBase.replace(/\/+$/, "") : "/api";
+const supabaseUrl = import.meta.env?.VITE_SUPABASE_URL?.trim();
+const legacyProductionApiBase = import.meta.env?.PROD && configuredApiBase === "/api";
+const BASE_URL = configuredApiBase && !legacyProductionApiBase
+  ? configuredApiBase.replace(/\/+$/, "")
+  : supabaseUrl
+    ? `${supabaseUrl.replace(/\/+$/, "")}/functions/v1/api`
+    : "/api";
 
 export async function ensureAuthToken(): Promise<string> {
   return localStorage.getItem("nexus_token") || "";
@@ -213,17 +221,42 @@ export async function uploadDocuments(
   const failures: DocumentUploadFailure[] = [];
 
   for (const [fileIndex, file] of files.entries()) {
-    const formData = new FormData();
-    formData.append("file", file);
-    formData.append("category", category);
-
     try {
-      const res = await authFetch(`${BASE_URL}/documents/upload`, {
+      const signedUploadRes = await authFetch(`${BASE_URL}/documents/upload-url`, {
         method: "POST",
-        body: formData
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          fileName: file.name,
+          fileSizeBytes: file.size,
+          contentType: resolveDocumentContentType(file),
+        }),
+      });
+      const signedUpload = await signedUploadRes.json().catch(() => null);
+      if (!signedUploadRes.ok) {
+        throw new Error(signedUpload?.error || `Could not prepare ${file.name} for upload.`);
+      }
+      if (!signedUpload?.documentId || !signedUpload?.objectPath || !signedUpload?.token) {
+        throw new Error(`The server did not provide a secure upload link for ${file.name}.`);
+      }
+
+      const parsed = await parseBrowserDocument(file);
+      await uploadToSignedDocumentPath(signedUpload.objectPath, signedUpload.token, file);
+
+      const res = await authFetch(`${BASE_URL}/documents/complete-upload`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          documentId: signedUpload.documentId,
+          objectPath: signedUpload.objectPath,
+          fileName: file.name,
+          fileSizeBytes: file.size,
+          contentType: resolveDocumentContentType(file),
+          category,
+          pages: parsed.pages,
+        }),
       });
       const data = await res.json().catch(() => null);
-      if (!res.ok) throw new Error(data?.error || `Could not upload ${file.name}.`);
+      if (!res.ok) throw new Error(data?.error || `Could not process ${file.name}.`);
       if (!data?.document) throw new Error(`The server did not confirm that ${file.name} was indexed.`);
       uploaded.push(data.document);
       uploadedFileIndexes.push(fileIndex);
@@ -252,7 +285,22 @@ export async function deleteDocument(id: string): Promise<boolean> {
 }
 
 export async function reprocessDocument(id: string): Promise<{ totalChunks: number; status: string }> {
-  const res = await authFetch(`${BASE_URL}/documents/${id}/reprocess`, { method: "POST" });
+  const details = await fetchDocumentDetails(id);
+  const fileResponse = await authFetch(`${BASE_URL}/documents/${id}/download`);
+  if (!fileResponse.ok) {
+    const fileData = await fileResponse.json().catch(() => null);
+    throw new Error(fileData?.error || "Could not load the original document for reprocessing.");
+  }
+  const blob = await fileResponse.blob();
+  const file = new File([blob], details.document.fileName || `document-${id}`, {
+    type: blob.type || "application/octet-stream",
+  });
+  const parsed = await parseBrowserDocument(file);
+  const res = await authFetch(`${BASE_URL}/documents/${id}/reprocess`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ pages: parsed.pages }),
+  });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Could not reprocess document.");
   return data;

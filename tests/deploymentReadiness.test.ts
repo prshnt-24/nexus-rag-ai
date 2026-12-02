@@ -42,12 +42,28 @@ test("health readiness requires Supabase Postgres and Gemini but not vector sear
   assert.equal(geminiUnavailable.ready, false);
 });
 
-test("deployment configuration requires Supabase settings and no longer requires MySQL", () => {
-  const railwayConfig = JSON.parse(fs.readFileSync(path.join(process.cwd(), "railway.json"), "utf8"));
-  const dockerfile = fs.readFileSync(path.join(process.cwd(), "Dockerfile"), "utf8");
-  assert.equal(railwayConfig.build.builder, "DOCKERFILE");
-  assert.equal(railwayConfig.deploy.healthcheckPath, "/health");
-  assert.match(dockerfile, /CMD \["node", "dist\/server\.cjs"\]/);
+test("Vercel serves only the static frontend and Supabase Functions own the API runtime", () => {
+  const vercelConfig = JSON.parse(fs.readFileSync(path.join(process.cwd(), "vercel.json"), "utf8"));
+  const supabaseConfig = fs.readFileSync(path.join(process.cwd(), "supabase", "config.toml"), "utf8");
+  const edgeApi = fs.readFileSync(path.join(process.cwd(), "supabase", "functions", "api", "index.ts"), "utf8");
+  const edgeSecurity = fs.readFileSync(path.join(process.cwd(), "supabase", "migrations", "0002_edge_api_security.sql"), "utf8");
+  assert.equal(vercelConfig.buildCommand, "npm run build:frontend");
+  assert.equal(vercelConfig.outputDirectory, "dist");
+  assert.equal(vercelConfig.functions, undefined);
+  assert.match(vercelConfig.rewrites[0].destination, /^\/index\.html$/);
+  assert.match(supabaseConfig, /\[functions\.api\]\s*verify_jwt = false/);
+  assert.match(edgeApi, /Deno\.serve\(handleApi\)/);
+  assert.match(edgeApi, /match_document_chunks/);
+  assert.match(edgeApi, /rpc\("reserve_document_upload"/);
+  assert.match(edgeApi, /rpc\("claim_document_upload"/);
+  assert.match(edgeApi, /rpc\("finalize_document_upload"/);
+  assert.match(edgeApi, /rpc\("claim_expired_document_uploads"/);
+  assert.match(edgeApi, /cleanupExpiredUploadReservations\(admin/);
+  assert.match(edgeSecurity, /ENABLE ROW LEVEL SECURITY/);
+  assert.match(edgeSecurity, /increment_user_storage/);
+  assert.match(edgeSecurity, /FOR UPDATE/);
+  assert.match(edgeSecurity, /pending_document_uploads_status_check/);
+  assert.match(edgeSecurity, /finalize_document_upload/);
 });
 
 test("pgvector serialization enforces the configured embedding dimension", () => {

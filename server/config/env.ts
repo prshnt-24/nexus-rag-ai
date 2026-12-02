@@ -25,11 +25,14 @@ export const ENV = {
     ANON_KEY: process.env.SUPABASE_ANON_KEY || "",
     SERVICE_ROLE_KEY: process.env.SUPABASE_SERVICE_ROLE_KEY || "",
     DB_URL: process.env.SUPABASE_DB_URL || "",
-    DB_POOL_SIZE: Number(process.env.SUPABASE_DB_POOL_SIZE || 5),
+    DB_POOL_SIZE: Number(process.env.SUPABASE_DB_POOL_SIZE || (process.env.VERCEL ? 1 : 5)),
     DB_CONNECT_TIMEOUT_MS: Number(process.env.SUPABASE_DB_CONNECT_TIMEOUT_MS || 10000),
     DB_SSL: process.env.SUPABASE_DB_SSL !== "false",
     DB_SSL_REJECT_UNAUTHORIZED: process.env.SUPABASE_DB_SSL_REJECT_UNAUTHORIZED !== "false",
     STORAGE_BUCKET: process.env.SUPABASE_STORAGE_BUCKET || "documents",
+    AUTO_MIGRATE: process.env.SUPABASE_AUTO_MIGRATE
+      ? process.env.SUPABASE_AUTO_MIGRATE !== "false"
+      : !process.env.VERCEL,
   },
 
   GITHUB: {
