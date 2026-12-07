@@ -347,7 +347,8 @@ export const Navbar: React.FC<NavbarProps> = ({
           <h2>{user.name}</h2>
           <span className="nexus-profile-role">{user.role}</span>
           <p className="nexus-profile-bio">{user.role === "Student" ? "Preparing for exams with NEXUS." : "Your knowledge workspace, powered by NEXUS."}</p>
-          <p className="nexus-profile-email">{user.email}</p>
+          <p className="nexus-profile-email">{user.isGuest ? "Temporary guest session" : user.email}</p>
+          {user.isGuest && <p className="nexus-profile-muted">Your uploads stay in this isolated workspace and are deleted when you end the session.</p>}
         </div>
         <section className="nexus-profile-section" aria-labelledby="nexus-profile-activity">
           <h3 id="nexus-profile-activity">Your activity</h3>
@@ -419,14 +420,16 @@ export const Navbar: React.FC<NavbarProps> = ({
               </div>
             )}
             <button type="button" className="nexus-profile-signout" onClick={() => setConfirmAction("logout")}>
-              <LogOut aria-hidden="true" />Log out<span aria-hidden="true">›</span>
+              <LogOut aria-hidden="true" />{user.isGuest ? "End guest session" : "Log out"}<span aria-hidden="true">›</span>
             </button>
             {confirmAction === "logout" && (
               <div className="nexus-profile-confirm">
-                <span>Log out of your account?</span>
+                <span>{user.isGuest ? "End this guest session and permanently delete its uploaded files?" : "Log out of your account?"}</span>
                 <div>
                   <button type="button" onClick={() => setConfirmAction(null)}>Cancel</button>
-                  <button type="button" className="is-danger" onClick={() => { setConfirmAction(null); setIsProfileOpen(false); onLogout(); }}>Log out</button>
+                  <button type="button" className="is-danger" onClick={() => { setConfirmAction(null); setIsProfileOpen(false); onLogout(); }}>
+                    {user.isGuest ? "End session & delete" : "Log out"}
+                  </button>
                 </div>
               </div>
             )}
@@ -439,7 +442,7 @@ export const Navbar: React.FC<NavbarProps> = ({
           <label htmlFor="nexus-profile-role">Role</label>
           <input id="nexus-profile-role" value={user.role} readOnly />
           <label htmlFor="nexus-profile-email">Email</label>
-          <input id="nexus-profile-email" type="email" value={user.email} readOnly />
+          <input id="nexus-profile-email" type="email" value={user.isGuest ? "" : user.email} readOnly />
           <label htmlFor="nexus-profile-bio">About you</label>
           <textarea id="nexus-profile-bio" value={user.role === "Student" ? "Preparing for exams with NEXUS." : "Your knowledge workspace, powered by NEXUS."} readOnly />
           <div className="nexus-profile-form-actions">
@@ -479,7 +482,20 @@ export const Navbar: React.FC<NavbarProps> = ({
                   </button>
                   <button type="button" onClick={() => { onOpenProfile(); setIsQuickPanelOpen(false); }}><Settings aria-hidden="true" />Account settings</button>
                   <button type="button" onClick={() => { onOpenUpgrade(); setIsQuickPanelOpen(false); }}><span aria-hidden="true">✦</span>Upgrade</button>
-                  <button type="button" onClick={onLogout}><LogOut aria-hidden="true" />Sign out · {user.name}</button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (user.isGuest) {
+                        setConfirmAction("logout");
+                        setIsProfileOpen(true);
+                        setIsQuickPanelOpen(false);
+                      } else {
+                        onLogout();
+                      }
+                    }}
+                  >
+                    <LogOut aria-hidden="true" />{user.isGuest ? "End guest session" : `Sign out · ${user.name}`}
+                  </button>
                 </div>
               </>
             )}

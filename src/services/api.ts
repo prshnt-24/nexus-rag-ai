@@ -48,12 +48,57 @@ function apiFetch(url: string, options: RequestInit = {}): Promise<Response> {
   return fetch(url, { ...options, headers });
 }
 
+const GUEST_ACCESS_TOKEN_KEY = "nexus_guest_token";
+const GUEST_REFRESH_TOKEN_KEY = "nexus_guest_refresh_token";
+
+function getGuestStorage(): Storage | undefined {
+  return typeof sessionStorage === "undefined" ? undefined : sessionStorage;
+}
+
+function getAccessToken(): string {
+  return getGuestStorage()?.getItem(GUEST_ACCESS_TOKEN_KEY) || localStorage.getItem("nexus_token") || "";
+}
+
+function getRefreshToken(): string {
+  return getGuestStorage()?.getItem(GUEST_REFRESH_TOKEN_KEY) || localStorage.getItem("nexus_refresh_token") || "";
+}
+
+function storeTokens(data: { token?: string; refreshToken?: string }, guest = false): void {
+  const storage = guest ? getGuestStorage() : localStorage;
+  if (!storage) throw new Error("Guest sessions require browser session storage.");
+  const accessTokenKey = guest ? GUEST_ACCESS_TOKEN_KEY : "nexus_token";
+  const refreshTokenKey = guest ? GUEST_REFRESH_TOKEN_KEY : "nexus_refresh_token";
+  if (data.token) storage.setItem(accessTokenKey, data.token);
+  if (data.refreshToken) storage.setItem(refreshTokenKey, data.refreshToken);
+}
+
+function clearStoredSession(guest = false): void {
+  const storage = guest ? getGuestStorage() : localStorage;
+  if (!storage) return;
+  storage.removeItem(guest ? GUEST_ACCESS_TOKEN_KEY : "nexus_token");
+  storage.removeItem(guest ? GUEST_REFRESH_TOKEN_KEY : "nexus_refresh_token");
+}
+
+function notifySessionExpired(): void {
+  if (typeof window !== "undefined") window.dispatchEvent(new Event("nexus-session-expired"));
+}
+
+export function clearAuthSession(): void {
+  clearStoredSession();
+  clearStoredSession(true);
+}
+
+export function hasAuthSession(): boolean {
+  return Boolean(getAccessToken());
+}
+
 export async function ensureAuthToken(): Promise<string> {
-  return localStorage.getItem("nexus_token") || "";
+  return getAccessToken();
 }
 
 async function authFetch(url: string, options: RequestInit = {}): Promise<Response> {
-  let token = localStorage.getItem("nexus_token");
+  const guestSession = Boolean(getGuestStorage()?.getItem(GUEST_ACCESS_TOKEN_KEY));
+  let token = getAccessToken();
   if (!token) {
     token = await ensureAuthToken();
   }
@@ -70,7 +115,7 @@ async function authFetch(url: string, options: RequestInit = {}): Promise<Respon
 
   // Do not silently authenticate a demo identity. Expired sessions must be re-established explicitly.
   if (res.status === 401 || res.status === 403) {
-    const refreshToken = localStorage.getItem("nexus_refresh_token");
+    const refreshToken = getRefreshToken();
     if (refreshToken) {
       try {
         const refreshRes = await apiFetch(`${BASE_URL}/auth/refresh`, {
@@ -80,24 +125,41 @@ async function authFetch(url: string, options: RequestInit = {}): Promise<Respon
         });
         if (refreshRes.ok) {
           const refreshed = await refreshRes.json();
-          localStorage.setItem("nexus_token", refreshed.token);
-          localStorage.setItem("nexus_refresh_token", refreshed.refreshToken);
+          storeTokens(refreshed, guestSession);
           headers["Authorization"] = `Bearer ${refreshed.token}`;
           res = await apiFetch(url, { ...options, headers });
         } else {
-          localStorage.removeItem("nexus_token");
-          localStorage.removeItem("nexus_refresh_token");
+          clearStoredSession(guestSession);
+          notifySessionExpired();
         }
       } catch {
-        localStorage.removeItem("nexus_token");
-        localStorage.removeItem("nexus_refresh_token");
+        clearStoredSession(guestSession);
+        notifySessionExpired();
       }
     } else {
-      localStorage.removeItem("nexus_token");
+      clearStoredSession(guestSession);
+      notifySessionExpired();
     }
   }
 
   return res;
+}
+
+export async function startGuestSession(): Promise<UserProfile> {
+  const res = await apiFetch(`${BASE_URL}/auth/guest`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: "{}",
+  });
+  const data = await res.json();
+  if (!res.ok) throw new Error(data.error || "Could not start a guest session.");
+  if (!data.token || !data.refreshToken || !data.user?.isGuest) {
+    throw new Error("The server did not create a private guest workspace.");
+  }
+  localStorage.removeItem("nexus_token");
+  localStorage.removeItem("nexus_refresh_token");
+  storeTokens(data, true);
+  return data.user;
 }
 
 export async function registerUser(name: string, email: string, password: string, role = "Student") {
@@ -110,12 +172,7 @@ export async function registerUser(name: string, email: string, password: string
   if (!res.ok) {
     throw new Error(data.error || data.message || "Could not create account.");
   }
-  if (data.token) {
-    localStorage.setItem("nexus_token", data.token);
-  }
-  if (data.refreshToken) {
-    localStorage.setItem("nexus_refresh_token", data.refreshToken);
-  }
+  if (data.token) storeTokens(data);
   return data;
 }
 
@@ -129,21 +186,28 @@ export async function loginUser(email: string, password: string) {
   if (!res.ok) {
     throw new Error(data.error || data.message || "Could not sign in.");
   }
-  if (data.token) {
-    localStorage.setItem("nexus_token", data.token);
-  }
-  if (data.refreshToken) {
-    localStorage.setItem("nexus_refresh_token", data.refreshToken);
-  }
+  if (data.token) storeTokens(data);
   return data;
 }
 
 export async function logoutUser(): Promise<void> {
-  const token = localStorage.getItem("nexus_token");
-  const refreshToken = localStorage.getItem("nexus_refresh_token");
+  const guestToken = getGuestStorage()?.getItem(GUEST_ACCESS_TOKEN_KEY);
+  if (guestToken) {
+    const res = await apiFetch(`${BASE_URL}/auth/end-guest`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${guestToken}` },
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok) throw new Error(data?.error || "Could not securely delete the guest workspace.");
+    clearStoredSession(true);
+    return;
+  }
+
+  const token = getAccessToken();
+  const refreshToken = getRefreshToken();
   try {
     if (token) {
-      await apiFetch(`${BASE_URL}/auth/logout`, {
+      const res = await apiFetch(`${BASE_URL}/auth/logout`, {
         method: "POST",
         headers: {
           Authorization: `Bearer ${token}`,
@@ -151,10 +215,10 @@ export async function logoutUser(): Promise<void> {
         },
         body: JSON.stringify({ refreshToken })
       });
+      if (!res.ok) throw new Error("Could not sign out. Please try again.");
     }
   } finally {
-    localStorage.removeItem("nexus_token");
-    localStorage.removeItem("nexus_refresh_token");
+    clearStoredSession();
   }
 }
 
@@ -190,8 +254,7 @@ export async function deleteAccount(): Promise<void> {
   const res = await authFetch(`${BASE_URL}/auth/account`, { method: "DELETE" });
   const data = await res.json();
   if (!res.ok) throw new Error(data.error || "Could not delete account.");
-  localStorage.removeItem("nexus_token");
-  localStorage.removeItem("nexus_refresh_token");
+  clearStoredSession();
 }
 
 export async function fetchDashboardData(): Promise<{

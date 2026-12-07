@@ -6,6 +6,8 @@ export interface AppUser {
   email: string;
   name: string;
   role: string;
+  isGuest: boolean;
+  guestExpiresAt?: string;
 }
 
 export function createAdminClient(url: string, serviceRoleKey: string): SupabaseClient {
@@ -34,7 +36,7 @@ export async function authenticate(
 
   const { data: profile, error: profileError } = await admin
     .from("users")
-    .select("id, auth_user_id, email, name, role")
+    .select("id, auth_user_id, email, name, role, is_guest, guest_expires_at")
     .eq("auth_user_id", authData.user.id)
     .maybeSingle();
   if (profileError) throw profileError;
@@ -48,6 +50,8 @@ export async function authenticate(
       email: String(profile.email),
       name: String(profile.name),
       role: String(profile.role),
+      isGuest: profile.is_guest === true,
+      guestExpiresAt: typeof profile.guest_expires_at === "string" ? profile.guest_expires_at : undefined,
     },
   };
 }

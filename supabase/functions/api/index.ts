@@ -19,6 +19,9 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 
 const MAX_UPLOAD_BYTES = 50 * 1024 * 1024;
 const MAX_EXTRACTED_TEXT_BYTES = 4 * 1024 * 1024;
+const GUEST_STORAGE_LIMIT_BYTES = 100 * 1024 * 1024;
+const GUEST_SESSION_TTL_MS = 24 * 60 * 60 * 1000;
+const GUEST_DAILY_API_LIMIT = 100;
 const ALLOWED_EXTENSIONS = new Set(["pdf", "docx", "txt", "md", "csv"]);
 const ALLOWED_TYPES = new Set([
   "application/pdf",
@@ -54,30 +57,110 @@ function clients() {
 function publicUser(profile: Record<string, unknown>) {
   const storageUsed = Number(profile.storage_used_bytes) || 0;
   const storageLimit = Number(profile.storage_limit_bytes) || 53_687_091_200;
+  const isGuest = profile.is_guest === true;
   return {
     id: profile.id,
     name: profile.name,
-    email: profile.email,
+    email: isGuest ? "Guest session" : profile.email,
     role: profile.role,
+    isGuest,
     avatarUrl: profile.avatar_url || null,
     storageUsedGB: Number((storageUsed / 1024 ** 3).toFixed(1)),
-    storageLimitGB: Number((storageLimit / 1024 ** 3).toFixed(0)),
+    storageLimitGB: Number((storageLimit / 1024 ** 3).toFixed(isGuest ? 1 : 0)),
     createdAt: profile.created_at,
   };
 }
 
 async function profileForAuthUser(admin: SupabaseClient, authUserId: string) {
   const { data, error } = await admin.from("users")
-    .select("id,auth_user_id,name,email,role,avatar_url,storage_limit_bytes,storage_used_bytes,created_at")
+    .select("id,auth_user_id,name,email,role,is_guest,guest_expires_at,avatar_url,storage_limit_bytes,storage_used_bytes,created_at")
     .eq("auth_user_id", authUserId)
     .maybeSingle();
   if (error) throw error;
   return data;
 }
 
-async function requireAppUser(context: ApiContext): Promise<AppUser> {
+async function deleteGuestWorkspace(
+  admin: SupabaseClient,
+  guest: Pick<AppUser, "id"> & { authUserId?: string },
+): Promise<void> {
+  const { data: documents, error: documentsError } = await admin.from("documents")
+    .select("file_path")
+    .eq("user_id", guest.id);
+  if (documentsError) throw documentsError;
+  const { data: pendingUploads, error: pendingUploadsError } = await admin.from("pending_document_uploads")
+    .select("object_path")
+    .eq("user_id", guest.id);
+  if (pendingUploadsError) throw pendingUploadsError;
+
+  const filePaths = [...new Set(
+    [...(documents || []).map(document => document.file_path), ...(pendingUploads || []).map(upload => upload.object_path)]
+      .map(filePath => String(filePath || ""))
+      .filter(Boolean),
+  )];
+  const bucket = Deno.env.get("SUPABASE_STORAGE_BUCKET") || "documents";
+  for (let offset = 0; offset < filePaths.length; offset += 100) {
+    const { error } = await admin.storage.from(bucket).remove(filePaths.slice(offset, offset + 100));
+    if (error) throw error;
+  }
+
+  const { error: profileError } = await admin.from("users").delete().eq("id", guest.id);
+  if (profileError) throw profileError;
+
+  if (guest.authUserId) {
+    const { error: authError } = await admin.auth.admin.deleteUser(guest.authUserId);
+    if (authError) throw authError;
+  }
+}
+
+async function cleanupExpiredGuestWorkspaces(admin: SupabaseClient): Promise<void> {
+  const { data: expired, error } = await admin.from("users")
+    .select("id,auth_user_id")
+    .eq("is_guest", true)
+    .lt("guest_expires_at", new Date().toISOString())
+    .limit(25);
+  if (error) throw error;
+
+  for (const guest of expired || []) {
+    await deleteGuestWorkspace(admin, {
+      id: String(guest.id),
+      authUserId: guest.auth_user_id ? String(guest.auth_user_id) : undefined,
+    });
+  }
+}
+
+async function requireAppUser(
+  context: ApiContext,
+  options: { skipGuestQuota?: boolean } = {},
+): Promise<AppUser> {
   const auth = await authenticate(context.request, context.admin);
   if (!auth) throw Object.assign(new Error("Invalid or expired access token."), { status: 401 });
+  if (auth.user.isGuest) {
+    const expiresAt = Date.parse(auth.user.guestExpiresAt || "");
+    if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+      await deleteGuestWorkspace(context.admin, auth.user);
+      throw Object.assign(new Error("Your guest session expired and its workspace was deleted."), { status: 401 });
+    }
+
+    const nextExpiry = new Date(Date.now() + GUEST_SESSION_TTL_MS).toISOString();
+    const { error: expiryError } = await context.admin.from("users")
+      .update({ guest_expires_at: nextExpiry })
+      .eq("id", auth.user.id)
+      .eq("is_guest", true);
+    if (expiryError) throw expiryError;
+    auth.user.guestExpiresAt = nextExpiry;
+
+    if (!options.skipGuestQuota) {
+      const { data: allowed, error: quotaError } = await context.admin.rpc("consume_guest_api_request", {
+        target_user_id: auth.user.id,
+        max_requests: GUEST_DAILY_API_LIMIT,
+      });
+      if (quotaError) throw quotaError;
+      if (!allowed) {
+        throw Object.assign(new Error("Guest daily usage limit reached. Sign in for continued use."), { status: 429 });
+      }
+    }
+  }
   context.user = auth.user;
   context.accessToken = auth.accessToken;
   return auth.user;
@@ -86,6 +169,55 @@ async function requireAppUser(context: ApiContext): Promise<AppUser> {
 async function handleAuth(context: ApiContext): Promise<Response | null> {
   const { route, request, body, admin, anonKey, url } = context;
   const path = route.join("/");
+
+  if (path === "auth/guest" && request.method === "POST") {
+    await cleanupExpiredGuestWorkspaces(admin);
+    const auth = createPublicClient(url, anonKey);
+    const { data, error } = await auth.auth.signInAnonymously({ options: { data: { name: "Guest" } } });
+    if (error || !data.user || !data.session) {
+      return json(
+        { error: error?.message || "Supabase could not start a guest session." },
+        error?.status === 429 ? 429 : 503,
+      );
+    }
+
+    const profileId = makeId("usr");
+    const guestEmail = `guest+${data.user.id}@guest.nexus.invalid`;
+    const guestExpiresAt = new Date(Date.now() + GUEST_SESSION_TTL_MS).toISOString();
+    const { data: profile, error: profileError } = await admin.from("users").insert({
+      id: profileId,
+      auth_user_id: data.user.id,
+      name: "Guest",
+      email: guestEmail,
+      role: "Student",
+      is_guest: true,
+      guest_expires_at: guestExpiresAt,
+      avatar_url: "https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?w=150&auto=format&fit=crop&q=80",
+      storage_limit_bytes: GUEST_STORAGE_LIMIT_BYTES,
+      storage_used_bytes: 0,
+    }).select("id,auth_user_id,name,email,role,is_guest,guest_expires_at,avatar_url,storage_limit_bytes,storage_used_bytes,created_at").single();
+    if (profileError || !profile) {
+      await admin.auth.admin.deleteUser(data.user.id);
+      throw profileError || new Error("Could not create the guest workspace.");
+    }
+
+    const { error: settingsError } = await admin.from("user_settings").insert({
+      id: makeId("set"),
+      user_id: profileId,
+    });
+    if (settingsError) {
+      await admin.from("users").delete().eq("id", profileId);
+      await admin.auth.admin.deleteUser(data.user.id);
+      throw settingsError;
+    }
+
+    return json({
+      message: "Private guest workspace created.",
+      token: data.session.access_token,
+      refreshToken: data.session.refresh_token,
+      user: publicUser(profile),
+    }, 201);
+  }
 
   if (path === "auth/register" && request.method === "POST") {
     const name = asString(body.name, 100);
@@ -211,7 +343,32 @@ async function handleAuth(context: ApiContext): Promise<Response | null> {
     const auth = createPublicClient(url, anonKey);
     const { data, error } = await auth.auth.refreshSession({ refresh_token: refreshToken });
     if (error || !data.session) return json({ error: "Refresh token is invalid or expired." }, 401);
+    if (data.user) {
+      const profile = await profileForAuthUser(admin, data.user.id);
+      if (profile?.is_guest) {
+        const expiresAt = Date.parse(String(profile.guest_expires_at || ""));
+        if (!Number.isFinite(expiresAt) || expiresAt <= Date.now()) {
+          await deleteGuestWorkspace(admin, {
+            id: String(profile.id),
+            authUserId: String(profile.auth_user_id),
+          });
+          return json({ error: "Your guest session expired and its workspace was deleted." }, 401);
+        }
+        const { error: expiryError } = await admin.from("users")
+          .update({ guest_expires_at: new Date(Date.now() + GUEST_SESSION_TTL_MS).toISOString() })
+          .eq("id", profile.id)
+          .eq("is_guest", true);
+        if (expiryError) throw expiryError;
+      }
+    }
     return json({ token: data.session.access_token, refreshToken: data.session.refresh_token });
+  }
+
+  if (path === "auth/end-guest" && request.method === "POST") {
+    const user = await requireAppUser(context, { skipGuestQuota: true });
+    if (!user.isGuest) return json({ error: "Only a guest session can be ended this way." }, 403);
+    await deleteGuestWorkspace(admin, user);
+    return json({ message: "Guest workspace and uploaded documents deleted." });
   }
 
   if (path === "auth/logout" && request.method === "POST") {
@@ -234,7 +391,7 @@ async function handleAuth(context: ApiContext): Promise<Response | null> {
   const user = await requireAppUser(context);
   if (path === "auth/me" && request.method === "GET") {
     const { data, error } = await admin.from("users")
-      .select("id,auth_user_id,name,email,role,avatar_url,storage_limit_bytes,storage_used_bytes,created_at")
+      .select("id,auth_user_id,name,email,role,is_guest,guest_expires_at,avatar_url,storage_limit_bytes,storage_used_bytes,created_at")
       .eq("id", user.id).maybeSingle();
     if (error) throw error;
     return data ? json(publicUser(data)) : json({ error: "User not found." }, 404);
@@ -251,7 +408,7 @@ async function handleAuth(context: ApiContext): Promise<Response | null> {
     const { data, error } = await admin.from("users")
       .update(updates)
       .eq("id", user.id)
-      .select("id,auth_user_id,name,email,role,avatar_url,storage_limit_bytes,storage_used_bytes,created_at")
+      .select("id,auth_user_id,name,email,role,is_guest,guest_expires_at,avatar_url,storage_limit_bytes,storage_used_bytes,created_at")
       .single();
     if (error) throw error;
     if (typeof updates.name === "string") {

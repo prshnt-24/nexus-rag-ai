@@ -76,8 +76,9 @@ npm run dev
 Open the app:
 👉 **[http://localhost:3000](http://localhost:3000)**
 
-Use **Sign Up** to create an account. If email confirmation is enabled in Supabase,
-confirm the email before signing in. Locally, `npm run dev` starts the Express
+The app opens a private, temporary guest workspace automatically; login is optional.
+Choose **Sign Up** if you want a permanent account. If email confirmation is enabled
+in Supabase, confirm the email before signing in. Locally, `npm run dev` starts the Express
 compatibility API and Vite together. Production API requests go directly to the
 Supabase Edge Function; Vercel hosts only the static frontend.
 
@@ -90,15 +91,17 @@ private Storage, and the `api` Edge Function. Vercel serves only the Vite build.
 
 1. In Supabase, set the Auth Site URL to the Vercel domain and add your Vercel domain
    and `http://localhost:5173` to allowed redirect URLs.
-2. Authenticate the Supabase CLI locally, link this repository to the project, then
-   apply both migrations and deploy the API:
+2. Enable anonymous sign-ins in Supabase Auth to allow guest workspaces. Keep the
+   standard Auth rate limits enabled.
+3. Authenticate the Supabase CLI locally, link this repository to the project, then
+   apply the migrations and deploy the API:
    ```bash
    supabase login
    supabase link --project-ref <project-ref>
    supabase db push
    supabase functions deploy api
    ```
-3. Supabase supplies `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and
+4. Supabase supplies `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and
    `SUPABASE_SERVICE_ROLE_KEY` to Edge Functions. Configure the Gemini secrets
    `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_FALLBACK_MODELS`, and
    `GEMINI_EMBEDDING_MODEL`; `SUPABASE_STORAGE_BUCKET` defaults to `documents`.
@@ -106,12 +109,19 @@ private Storage, and the `api` Edge Function. Vercel serves only the Vite build.
    `APP_ENCRYPTION_KEY`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`,
    `GITHUB_REDIRECT_URI` (the deployed function callback), and `FRONTEND_URL`.
    Keep service-role, Gemini, and OAuth secrets out of Vercel and all `VITE_` values.
-4. In Vercel, import the repository with the committed static `vercel.json` settings.
+5. In Vercel, import the repository with the committed static `vercel.json` settings.
    Set only `VITE_SUPABASE_URL`, `VITE_SUPABASE_ANON_KEY`, and
    `VITE_SUPABASE_STORAGE_BUCKET=documents` as frontend environment variables. Leave
    `VITE_API_BASE_URL` empty so the browser uses `/functions/v1/api`.
-5. After deployment, smoke-test `/functions/v1/api/health`, registration/login,
+6. After deployment, smoke-test `/functions/v1/api/health`, registration/login,
    document upload/index/download, chat citations, and the key study/research routes.
+
+Guest workspaces use a separate anonymous Auth identity per session, a 100 MB total
+storage limit, and session-scoped browser tokens. Ending a guest session deletes its
+uploaded files and workspace. Guest access expires after 24 hours of inactivity;
+expired workspace cleanup runs when a guest session starts or an expired guest makes
+another request. A scheduled purge is not configured, so for immediate deletion use
+the in-app **End guest session** action rather than simply closing the browser.
 
 Uploads are parsed in the browser (PDF, DOCX, text, Markdown, CSV; scanned PDFs use
 browser OCR), then indexed through the Supabase Edge Function. The private Storage

@@ -209,6 +209,7 @@ function ScrollProgress() {
 
 interface DashboardViewProps {
   userName: string;
+  isLocalPreview?: boolean;
   stats: DashboardStats;
   mostSearchedTopics: { topic: string; percentage: number; queries: number }[];
   recentDocuments: DocumentItem[];
@@ -519,7 +520,7 @@ function IntegrationsCard() {
   );
 }
 
-function AutomationCard({ onOpen }: { onOpen: () => void }) {
+function AutomationCard({ onOpen, isLocalPreview = false }: { onOpen: () => void; isLocalPreview?: boolean }) {
   const [tasks, setTasks] = useState<AutomationTask[]>([]);
   const [loading, setLoading] = useState(true);
   const [pendingId, setPendingId] = useState<string | null>(null);
@@ -527,6 +528,10 @@ function AutomationCard({ onOpen }: { onOpen: () => void }) {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (isLocalPreview) {
+      setLoading(false);
+      return;
+    }
     let active = true;
     fetchAutomationTasks()
       .then(items => {
@@ -539,7 +544,7 @@ function AutomationCard({ onOpen }: { onOpen: () => void }) {
         if (active) setLoading(false);
       });
     return () => { active = false; };
-  }, []);
+  }, [isLocalPreview]);
 
   const toggleTask = async (task: AutomationTask) => {
     const isActive = !(task.isActive ?? task.status === "active");
@@ -583,7 +588,9 @@ function AutomationCard({ onOpen }: { onOpen: () => void }) {
       <div className="nexus-dashboard-v2__automation-list">
         {loading && <span className="nexus-dashboard-v2__automation-message">Loading automations…</span>}
         {!loading && !error && tasks.length === 0 && (
-          <span className="nexus-dashboard-v2__automation-message">No automations configured yet.</span>
+          <span className="nexus-dashboard-v2__automation-message">
+            {isLocalPreview ? "Automations need a configured backend." : "No automations configured yet."}
+          </span>
         )}
         {tasks.slice(0, 3).map(task => {
           const enabled = task.isActive ?? task.status === "active";
@@ -604,7 +611,7 @@ function AutomationCard({ onOpen }: { onOpen: () => void }) {
         })}
       </div>
       {error && <p className="nexus-dashboard-v2__automation-error" role="alert">{error}</p>}
-      <button type="button" className="nexus-dashboard-v2__run-button" onClick={() => void runNow()} disabled={running || loading}>
+      <button type="button" className="nexus-dashboard-v2__run-button" onClick={() => void runNow()} disabled={isLocalPreview || running || loading}>
         <Play size={13} fill="currentColor" /> {running ? "Running…" : tasks.length ? "Run now" : "Create automation"}
       </button>
     </section>
@@ -773,6 +780,7 @@ function KnowledgeCore({ stats, documentCount, nodeCount, modelSettings }: {
 
 export const DashboardView: React.FC<DashboardViewProps> = ({
   userName,
+  isLocalPreview = false,
   stats,
   recentDocuments,
   recentActivities,
@@ -820,7 +828,9 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
             <button type="button" className="nexus-dashboard-v2__all-features" onClick={showFeatures}>
               ✦ All features
             </button>
-            <span className="nexus-dashboard-v2__online"><i /> RAG engine online</span>
+            <span className="nexus-dashboard-v2__online">
+              <i /> {isLocalPreview ? "Backend unavailable" : "RAG engine online"}
+            </span>
           </div>
         </header>
 
@@ -872,7 +882,7 @@ export const DashboardView: React.FC<DashboardViewProps> = ({
         <div className="nexus-dashboard-v2__cards-grid">
           <AnalyticsCard distribution={fileTypeDistribution} documents={recentDocuments} />
           <StudyCard />
-          <AutomationCard onOpen={() => onSelectTab("automation")} />
+          <AutomationCard isLocalPreview={isLocalPreview} onOpen={() => onSelectTab("automation")} />
         </div>
         <div className="nexus-dashboard-v2__cards-grid nexus-dashboard-v2__workspace-grid">
           <IntegrationsCard />

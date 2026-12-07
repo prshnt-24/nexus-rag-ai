@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import type { DocumentItem } from "../src/types.ts";
-import { DocumentUploadBatchError, uploadDocuments } from "../src/services/api.ts";
+import { DocumentUploadBatchError, hasAuthSession, startGuestSession, uploadDocuments } from "../src/services/api.ts";
 
 test("multi-file upload preserves completed documents when a later file fails", async () => {
   const originalFetch = globalThis.fetch;
@@ -85,5 +85,50 @@ test("multi-file upload preserves completed documents when a later file fails", 
     } else {
       Reflect.deleteProperty(globalThis, "localStorage");
     }
+  }
+});
+
+test("guest auth tokens are stored only for the current browser session", async () => {
+  const originalFetch = globalThis.fetch;
+  const originalLocalStorage = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const originalSessionStorage = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const localValues = new Map<string, string>([["nexus_token", "old-account-token"]]);
+  const sessionValues = new Map<string, string>();
+  const createStorage = (values: Map<string, string>) => ({
+    getItem: (key: string) => values.get(key) ?? null,
+    setItem: (key: string, value: string) => values.set(key, value),
+    removeItem: (key: string) => values.delete(key),
+  });
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: createStorage(localValues),
+  });
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: createStorage(sessionValues),
+  });
+  globalThis.fetch = async input => {
+    const url = typeof input === "string" ? input : input instanceof URL ? input.href : input.url;
+    assert.match(url, /\/auth\/guest$/);
+    return new Response(JSON.stringify({
+      token: "guest-access-token",
+      refreshToken: "guest-refresh-token",
+      user: { id: "guest-user", name: "Guest", email: "Guest session", role: "Student", isGuest: true, avatarUrl: "" },
+    }), { status: 201 });
+  };
+
+  try {
+    const guest = await startGuestSession();
+    assert.equal(guest.isGuest, true);
+    assert.equal(sessionValues.get("nexus_guest_token"), "guest-access-token");
+    assert.equal(sessionValues.get("nexus_guest_refresh_token"), "guest-refresh-token");
+    assert.equal(localValues.has("nexus_token"), false);
+    assert.equal(hasAuthSession(), true);
+  } finally {
+    globalThis.fetch = originalFetch;
+    if (originalLocalStorage) Object.defineProperty(globalThis, "localStorage", originalLocalStorage);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+    if (originalSessionStorage) Object.defineProperty(globalThis, "sessionStorage", originalSessionStorage);
+    else Reflect.deleteProperty(globalThis, "sessionStorage");
   }
 });

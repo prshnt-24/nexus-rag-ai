@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect, useCallback } from "react";
+import React, { useState, useEffect, useCallback, useRef } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { StartupIntro } from "./components/CinematicStartupIntro.tsx";
 import { MotionEffects } from "./components/MotionEffects.tsx";
@@ -48,8 +48,10 @@ import {
   fetchConversations,
   fetchNotifications,
   fetchCurrentUser,
+  hasAuthSession,
   loginUser,
-  registerUser,
+  startGuestSession,
+  clearAuthSession,
   deleteDocument,
   logoutUser
 } from "./services/api.ts";
@@ -69,8 +71,19 @@ const publicDashboardStats: DashboardStats = {
 
 export default function App() {
   const [currentTab, setCurrentTab] = useState<string>("home");
+  const autoGuestAttempted = useRef(false);
   const [showStartupIntro, setShowStartupIntro] = useState(true);
   const completeStartupIntro = useCallback(() => setShowStartupIntro(false), []);
+  useEffect(() => {
+    const handleExpiredSession = () => {
+      clearAuthSession();
+      setAuthReady(false);
+      setCurrentTab("home");
+    };
+    window.addEventListener("nexus-session-expired", handleExpiredSession);
+    return () => window.removeEventListener("nexus-session-expired", handleExpiredSession);
+  }, []);
+
   useEffect(() => {
     window.scrollTo(0, 0);
     if (showStartupIntro || currentTab === "dashboard" || currentTab === "overview" || window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
@@ -112,13 +125,15 @@ export default function App() {
       if (frame) window.cancelAnimationFrame(frame);
     };
   }, [currentTab, showStartupIntro]);
-  const [authReady, setAuthReady] = useState(Boolean(localStorage.getItem("nexus_token")));
-  const [authMode, setAuthMode] = useState<"login" | "register">("login");
-  const [authName, setAuthName] = useState("");
-  const [authEmail, setAuthEmail] = useState("rahul@naxus.ai");
+  const [authReady, setAuthReady] = useState(hasAuthSession);
+  const [isLocalPreview, setIsLocalPreview] = useState(false);
+  const [authEmail, setAuthEmail] = useState("");
   const [authPassword, setAuthPassword] = useState("");
   const [authError, setAuthError] = useState("");
   const [authMessage, setAuthMessage] = useState("");
+  const [guestError, setGuestError] = useState("");
+  const [sessionEndError, setSessionEndError] = useState("");
+  const [isStartingGuest, setIsStartingGuest] = useState(false);
 
   // User Profile
   const [user, setUser] = useState<UserProfile>({
@@ -205,8 +220,7 @@ export default function App() {
       setUser(currentUser);
       setCurrentTab("dashboard");
     }).catch(() => {
-      localStorage.removeItem("nexus_token");
-      localStorage.removeItem("nexus_refresh_token");
+      clearAuthSession();
       setAuthReady(false);
     });
     loadDashboard();
@@ -283,12 +297,9 @@ export default function App() {
     setAuthError("");
     setAuthMessage("");
     try {
-      const data = authMode === "login"
-        ? await loginUser(authEmail, authPassword)
-        : await registerUser(authName, authEmail, authPassword);
+      const data = await loginUser(authEmail, authPassword);
       if (data.confirmationRequired) {
         setAuthMessage(data.message || "Check your email to confirm your account.");
-        setAuthMode("login");
         setAuthPassword("");
         return;
       }
@@ -300,10 +311,81 @@ export default function App() {
     }
   };
 
-  const openAuth = (mode: "login" | "register") => {
-    setAuthMode(mode);
+  const openAuth = () => {
     setAuthError("");
     setCurrentTab("sign_in");
+  };
+
+  const handleContinueAsGuest = async (destination = "dashboard") => {
+    if (isStartingGuest) return;
+    setGuestError("");
+    const hasSupabaseConfig = Boolean(
+      import.meta.env.VITE_SUPABASE_URL?.trim() && import.meta.env.VITE_SUPABASE_ANON_KEY?.trim()
+    );
+    const hasConfiguredApi = Boolean(import.meta.env.VITE_API_BASE_URL?.trim());
+    if (import.meta.env.DEV && !hasSupabaseConfig && !hasConfiguredApi) {
+      setUser({
+        id: "local-preview",
+        name: "Local Preview",
+        email: "",
+        role: "Student",
+        avatarUrl: "",
+        storageUsedGB: 0,
+        storageLimitGB: 0,
+      });
+      setStats(publicDashboardStats);
+      setFileTypes([]);
+      setMostSearchedTopics([]);
+      setDailyUsage([]);
+      setRecentDocuments([]);
+      setRecentActivities([]);
+      setGraphData({ nodes: [], edges: [] });
+      setConversations([]);
+      setNotifications([]);
+      setIsLocalPreview(true);
+      setCurrentTab(destination);
+      return;
+    }
+    setIsStartingGuest(true);
+    try {
+      const guestUser = await startGuestSession();
+      setUser(guestUser);
+      setAuthReady(true);
+      setCurrentTab(destination);
+    } catch (error) {
+      setGuestError(error instanceof Error ? error.message : "Could not start a guest session.");
+    } finally {
+      setIsStartingGuest(false);
+    }
+  };
+
+  useEffect(() => {
+    if (authReady || autoGuestAttempted.current || currentTab === "sign_in") return;
+    autoGuestAttempted.current = true;
+    void handleContinueAsGuest();
+  }, []);
+
+  const handlePublicTabSelect = (tab: string) => {
+    if (tab === "dashboard") {
+      void handleContinueAsGuest(tab);
+      return;
+    }
+    setCurrentTab(tab);
+  };
+
+  const handleLogout = async () => {
+    setSessionEndError("");
+    try {
+      await logoutUser();
+      setAuthReady(false);
+      setCurrentTab("home");
+    } catch (error) {
+      setSessionEndError(error instanceof Error ? error.message : "Could not end the session.");
+      if (!user.isGuest) {
+        setAuthReady(false);
+        setCurrentTab("home");
+      }
+    }
   };
 
   if (!authReady && currentTab === "sign_in") {
@@ -313,18 +395,9 @@ export default function App() {
           <div>
             <h1 className="text-lg font-bold text-white">NEXUS RAG AI</h1>
             <p className="mt-1 text-xs text-slate-400">
-              {authMode === "login" ? "Sign in to your knowledge workspace." : "Create your NEXUS account."}
+              Sign in to your knowledge workspace.
             </p>
           </div>
-          {authMode === "register" && (
-            <input
-              value={authName}
-              onChange={event => setAuthName(event.target.value)}
-              placeholder="Full name"
-              className="w-full rounded-xl border border-slate-800 bg-slate-900 px-3 py-2.5 text-xs text-white"
-              required
-            />
-          )}
           <input
             type="email"
             value={authEmail}
@@ -345,10 +418,7 @@ export default function App() {
           {authError && <p className="rounded-lg border border-red-500/30 bg-red-950/30 px-3 py-2 text-xs text-red-200">{authError}</p>}
           {authMessage && <p role="status" className="rounded-lg border border-emerald-500/30 bg-emerald-950/30 px-3 py-2 text-xs text-emerald-200">{authMessage}</p>}
           <button type="submit" className="w-full rounded-xl bg-gradient-to-r from-purple-600 to-indigo-600 px-4 py-2.5 text-xs font-semibold text-white">
-            {authMode === "login" ? "Sign In" : "Create Account"}
-          </button>
-          <button type="button" onClick={() => setAuthMode(authMode === "login" ? "register" : "login")} className="w-full text-xs text-purple-300">
-            {authMode === "login" ? "New here? Create an account" : "Already registered? Sign in"}
+            Sign In
           </button>
           <button type="button" onClick={() => setCurrentTab("home")} className="w-full text-xs text-slate-400 hover:text-white">
             Back to home
@@ -358,29 +428,59 @@ export default function App() {
     );
   }
 
-  if (!authReady) {
+  if (!authReady && !isLocalPreview) {
     return (
       <div className="min-h-screen bg-[#02040a] text-slate-100">
-        <header className="relative z-20 mx-auto flex w-full max-w-7xl items-center justify-between px-4 py-5 md:px-8">
+        <header className="relative z-20 mx-auto flex w-full max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-5 md:flex-nowrap md:px-8">
           <button type="button" onClick={() => setCurrentTab("home")} className="text-sm font-bold tracking-widest text-white">
             NEXUS <span className="text-cyan-300">RAG AI</span>
           </button>
+          <nav className="order-3 flex w-full items-center justify-center gap-1 md:order-none md:w-auto" aria-label="Main navigation">
+            {[
+              { id: "home", label: "Home" },
+              { id: "overview", label: "Overview" },
+              { id: "dashboard", label: "Dashboard" },
+            ].map(item => (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => handlePublicTabSelect(item.id)}
+                disabled={item.id === "dashboard" && isStartingGuest}
+                aria-current={currentTab === item.id ? "page" : undefined}
+                className={`rounded-full px-3 py-2 text-xs transition-colors disabled:opacity-60 ${
+                  currentTab === item.id
+                    ? "bg-indigo-500/20 text-cyan-200"
+                    : "text-slate-300 hover:bg-slate-800/70 hover:text-white"
+                }`}
+              >
+                {item.id === "dashboard" && isStartingGuest ? "Starting..." : item.label}
+              </button>
+            ))}
+          </nav>
           <div className="flex items-center gap-2">
-            <button type="button" onClick={() => openAuth("login")} className="rounded-full px-4 py-2 text-xs text-slate-300 hover:text-white">
-              Sign in
+            <button
+              type="button"
+              onClick={() => void handleContinueAsGuest()}
+              disabled={isStartingGuest}
+              aria-busy={isStartingGuest}
+              className="rounded-full border border-slate-700 px-2 py-2 text-xs text-slate-200 hover:border-cyan-400 hover:text-white disabled:opacity-60 sm:px-4"
+            >
+              {isStartingGuest ? "Starting..." : <><span className="hidden sm:inline">Continue as guest</span><span className="sm:hidden">Guest</span></>}
             </button>
-            <button type="button" onClick={() => openAuth("register")} className="rounded-full bg-indigo-600 px-4 py-2 text-xs font-semibold text-white hover:bg-indigo-500">
-              Get started
+            <button type="button" onClick={() => openAuth()} className="rounded-full px-4 py-2 text-xs text-slate-300 hover:text-white">
+              Sign in
             </button>
           </div>
         </header>
+        {guestError && (
+          <p role="alert" className="mx-auto mt-2 max-w-3xl rounded-lg border border-red-500/30 bg-red-950/30 px-4 py-3 text-sm text-red-200">
+            {guestError}
+          </p>
+        )}
         <main>
           {currentTab === "overview"
-            ? <OverviewView stats={publicDashboardStats} onSelectTab={() => openAuth("login")} />
-            : <HomeView onSelectTab={tab => {
-                if (tab === "overview") setCurrentTab("overview");
-                else openAuth("login");
-              }} />}
+            ? <OverviewView stats={publicDashboardStats} onSelectTab={handlePublicTabSelect} />
+            : <HomeView onSelectTab={handlePublicTabSelect} />}
         </main>
         <footer className="px-4 py-6 text-center text-xs text-slate-500">
           Answers you can check.
@@ -409,15 +509,25 @@ export default function App() {
             onOpenUpload={() => setIsUploadModalOpen(true)}
             onOpenUpgrade={() => setIsUpgradeModalOpen(true)}
             onSelectTab={tab => setCurrentTab(tab)}
-            onLogout={() => {
-              void logoutUser().finally(() => {
-                setAuthReady(false);
-                setCurrentTab("home");
-              });
-            }}
+            onLogout={() => { void handleLogout(); }}
           />
 
           {/* View Container */}
+          {isLocalPreview && (
+            <div role="status" className="mx-4 mt-4 rounded-lg border border-amber-500/30 bg-amber-950/25 px-4 py-3 text-sm text-amber-100 md:mx-6 lg:mx-7">
+              Local dashboard preview only: Supabase is not configured in .env. Uploads and data changes need a working backend.
+            </div>
+          )}
+          {user.isGuest && (
+            <div className="mx-4 mt-4 rounded-lg border border-amber-500/30 bg-amber-950/25 px-4 py-3 text-sm text-amber-100 md:mx-6 lg:mx-7">
+              Guest workspace: private to this session and limited to 100 MB. End the guest session to delete its files; inactive access expires after 24 hours.
+            </div>
+          )}
+          {sessionEndError && (
+            <p role="alert" className="mx-4 mt-3 rounded-lg border border-red-500/30 bg-red-950/30 px-4 py-3 text-sm text-red-200 md:mx-6 lg:mx-7">
+              {sessionEndError}
+            </p>
+          )}
           <main className={`flex-1 w-full mx-auto ${currentTab === "home" || currentTab === "overview" ? "" : currentTab === "dashboard" ? "pt-20 pb-0" : "px-4 md:px-6 lg:px-7 pt-20 pb-8"}`}>
             <AnimatePresence mode="wait" initial={false}>
               <motion.div
@@ -431,6 +541,7 @@ export default function App() {
             {currentTab === "dashboard" && (
               <DashboardView
                 userName={user.name}
+                isLocalPreview={isLocalPreview}
                 stats={stats}
                 mostSearchedTopics={mostSearchedTopics}
                 recentDocuments={recentDocuments}

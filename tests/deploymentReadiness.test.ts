@@ -14,6 +14,22 @@ test("Supabase migration defines app profiles, pgvector, and private document st
   assert.match(schema, /INSERT INTO storage\.buckets/);
 });
 
+test("guest workspaces are isolated, bounded, and removable", () => {
+  const guestSchema = fs.readFileSync(path.join(process.cwd(), "supabase", "migrations", "0004_guest_workspaces.sql"), "utf8");
+  const edgeApi = fs.readFileSync(path.join(process.cwd(), "supabase", "functions", "api", "index.ts"), "utf8");
+  const browserApi = fs.readFileSync(path.join(process.cwd(), "src", "services", "api.ts"), "utf8");
+  assert.match(guestSchema, /is_guest boolean NOT NULL DEFAULT false/);
+  assert.match(guestSchema, /guest_expires_at timestamptz/);
+  assert.match(guestSchema, /ENABLE ROW LEVEL SECURITY/);
+  assert.match(guestSchema, /GRANT EXECUTE ON FUNCTION public\.consume_guest_api_request.*TO service_role/s);
+  assert.match(edgeApi, /auth\.signInAnonymously/);
+  assert.match(edgeApi, /GUEST_STORAGE_LIMIT_BYTES = 100 \* 1024 \* 1024/);
+  assert.match(edgeApi, /path === "auth\/end-guest"/);
+  assert.match(edgeApi, /admin\.storage\.from\(bucket\)\.remove/);
+  assert.match(browserApi, /sessionStorage/);
+  assert.match(browserApi, /auth\/end-guest/);
+});
+
 test("PostgreSQL adapter converts MySQL-style placeholders without touching string literals", () => {
   assert.equal(
     toPostgresPlaceholders("SELECT '?' AS literal, value FROM table WHERE id = ? AND note = \"?\""),

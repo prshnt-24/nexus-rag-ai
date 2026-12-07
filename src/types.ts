@@ -4,6 +4,7 @@ export interface UserProfile {
   email: string;
   role: 'Student' | 'Researcher' | 'Professional' | 'Admin';
   avatarUrl: string;
+  isGuest?: boolean;
   storageUsedBytes?: number;
   storageLimitBytes?: number;
   storageUsedGB?: number;
